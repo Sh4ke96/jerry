@@ -1,5 +1,5 @@
 import { EMOJI } from '@jerry/contracts/emoji';
-import { Activity, ChevronRight, Database, FlaskConical, FolderGit2, LayoutDashboard, ListTodo, LogOut, Settings as SettingsIcon, Sparkles, X } from '@lucide/vue';
+import { Activity, ChevronRight, Database, FlaskConical, FolderGit2, LayoutDashboard, ListTodo, LogOut, Palette, Settings as SettingsIcon, Sparkles, X } from '@lucide/vue';
 import { computed, defineComponent, onMounted, onUnmounted, type PropType } from 'vue';
 import { Emoji } from './components/Emoji';
 import { Logo } from './components/Logo';
@@ -34,6 +34,7 @@ import { waitsForUser } from './format';
 import { projectName } from './lib/tasks';
 import { linkTo, route, startRouter, type Section } from './router';
 import { signOut, state } from './state';
+import { Artifacts } from './views/Artifacts';
 import { Data } from './views/Data';
 import { EvalRunPage } from './views/EvalRunPage';
 import { shownWorkspace, WorkspacePage } from './views/WorkspacePage';
@@ -51,6 +52,7 @@ import { Timeline } from './views/Timeline';
 const VIEWS: Array<{ id: Section; label: string; icon: typeof LayoutDashboard }> = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'tasks', label: 'Tasks', icon: ListTodo },
+  { id: 'artifacts', label: 'Artifacts', icon: Palette },
   { id: 'projects', label: 'Projects', icon: FolderGit2 },
   { id: 'skills', label: 'Skills', icon: Sparkles },
   { id: 'timeline', label: 'Timeline', icon: Activity },
@@ -170,6 +172,8 @@ export const App = defineComponent({
           return <Overview />;
         case 'tasks':
           return current.taskId === undefined ? <Tasks /> : <TaskPage key={current.taskId} taskId={current.taskId} />;
+        case 'artifacts':
+          return <Artifacts />;
         case 'projects':
           return current.repoRoot === undefined ? <Projects /> : <ProjectPage key={current.repoRoot} repoRoot={current.repoRoot} />;
         case 'skills':

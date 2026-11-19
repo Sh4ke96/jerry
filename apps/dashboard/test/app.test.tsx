@@ -10,6 +10,7 @@ import { parseRoute, route } from '../src/router';
 import { setTheme, startTheme, THEME_STORAGE_KEY } from '../src/lib/theme';
 import { startDashboard, state } from '../src/state';
 import { taskFilters } from '../src/views/Tasks';
+import { artifactFilters } from '../src/views/Artifacts';
 import { chooseOption, openSelect, pickOption } from './select-helper';
 import { sampleUsage } from './usage-fixture';
 
@@ -361,8 +362,8 @@ describe('Dashboard app', () => {
     expect(parseRoute('#/tasks')).toEqual({ section: 'tasks' });
     expect(parseRoute('#/tasks/JRY-0001')).toEqual({ section: 'tasks', taskId: 'JRY-0001' });
     expect(parseRoute('#/projects/D%3A%5CWork%5Cshop')).toEqual({ section: 'projects', repoRoot: 'D:\\Work\\shop' });
-    for (const section of ['timeline', 'data', 'evals', 'settings', 'projects', 'overview']) expect(parseRoute(`#/${section}`)).toEqual({ section });
-    for (const unknown of ['#/nope', '#/tasks/not a task', '#/timeline/x', '#/projects/%E0%A4%A']) expect(parseRoute(unknown), unknown).toBeNull();
+    for (const section of ['timeline', 'data', 'evals', 'settings', 'projects', 'overview', 'artifacts']) expect(parseRoute(`#/${section}`)).toEqual({ section });
+    for (const unknown of ['#/nope', '#/tasks/not a task', '#/timeline/x', '#/projects/%E0%A4%A', '#/artifacts/x']) expect(parseRoute(unknown), unknown).toBeNull();
 
     // Opened at a task's address: its page shows, and the sidebar marks Tasks.
     window.location.hash = '#/tasks/JRY-0001';
@@ -543,9 +544,10 @@ describe('Dashboard app', () => {
     expect(nav(wrapper, 'Overview').attributes('data-active')).toBe('true');
     // Three tasks wait for the user: the count is next to "Tasks".
     expect(wrapper.get('[data-sidebar="menu-badge"]').text()).toBe('3');
-    expect(wrapper.findAll('[data-slot="sidebar-content"] [data-sidebar="menu-button"]').map((item) => item.text())).toEqual(['Overview', 'Tasks', 'Projects', 'Skills', 'Timeline', 'Data', 'Evals']);
+    expect(wrapper.findAll('[data-slot="sidebar-content"] [data-sidebar="menu-button"]').map((item) => item.text())).toEqual(['Overview', 'Tasks', 'Artifacts', 'Projects', 'Skills', 'Timeline', 'Data', 'Evals']);
     for (const [label, marker] of [
       ['Tasks', '.task'],
+      ['Artifacts', '.artifact-filters'],
       ['Projects', '.projects'],
       ['Timeline', 'table'],
       ['Data', '.data-usage'],
@@ -1227,13 +1229,45 @@ describe('Dashboard app', () => {
       return base(url, init);
     });
     const wrapper = await mountApp();
+    // The Tasks view no longer lists Artifacts: they have their own section.
     await openTasks(wrapper);
     await flushPromises();
-    const artifacts = wrapper.get('.artifacts');
-    expect(artifacts.text()).toContain('Artifacts (2)');
-    expect(artifacts.text()).toContain('declined: not needed');
-    const links = artifacts.findAll('a').map((link) => link.attributes('href'));
-    expect(links).toEqual(['https://claude.ai/code/artifact/abc-123']);
+    expect(wrapper.find('.artifacts').exists()).toBe(false);
+    expect(wrapper.find('.artifact').exists()).toBe(false);
+
+    await nav(wrapper, 'Artifacts').trigger('click');
+    await flushPromises();
+    expect(route.value).toEqual({ section: 'artifacts' });
+    expect(nav(wrapper, 'Artifacts').attributes('aria-current')).toBe('page');
+    const bars = () => wrapper.findAll('.artifact-list .artifact');
+    expect(bars().map((bar) => bar.attributes('data-artifact-task'))).toEqual(['JRY-0004', 'JRY-0009', 'JRY-0010']);
+    // Only claude.ai Artifacts become links, opened in a new tab; the hostile URL stays text.
+    const external = wrapper.findAll('.artifact-list a[target="_blank"]');
+    expect(external.map((link) => link.attributes('href'))).toEqual(['https://claude.ai/code/artifact/abc-123']);
+    expect(external[0]!.attributes('rel')).toBe('noopener noreferrer');
+    expect(bars()[0]!.text()).toContain('Greeting overview');
+    expect(bars()[0]!.text()).toContain('Stakeholder presentation');
+    expect(bars()[1]!.text()).toContain('Hostile');
+    expect(bars()[2]!.text()).toContain('declined');
+    expect(bars()[2]!.text()).toContain('not needed');
+    // Each bar's task ID leads to the task page.
+    expect(bars()[0]!.findAll('a').find((link) => link.text() === 'JRY-0004')!.attributes('href')).toBe('#/tasks/JRY-0004');
+
+    // Filters with counts, and the search.
+    const filterTab = (id: string) => wrapper.get(`.artifact-filters [data-artifact-filter="${id}"]`);
+    expect(filterTab('created').find('[data-count]').text()).toBe('2');
+    expect(filterTab('declined').find('[data-count]').text()).toBe('1');
+    await filterTab('declined').trigger('mousedown');
+    await flushPromises();
+    expect(bars().map((bar) => bar.attributes('data-artifact-task'))).toEqual(['JRY-0010']);
+    artifactFilters.filter = 'all';
+    artifactFilters.search = 'greeting';
+    await flushPromises();
+    expect(bars().map((bar) => bar.attributes('data-artifact-task'))).toEqual(['JRY-0004']);
+    artifactFilters.search = 'nothing like this';
+    await flushPromises();
+    expect(wrapper.find('.artifacts-empty').exists()).toBe(true);
+    artifactFilters.search = '';
 
     await openTask(wrapper, 'JRY-0004', 'final');
     await flushPromises();

@@ -88,6 +88,16 @@ describe('JERRY guard (bundled bridge + Core)', () => {
   it('passes read-only commands silently', () => {
     expectPassed(bridge('Bash', { command: 'git status --porcelain' }));
     expectPassed(bridge('PowerShell', { command: 'Get-ChildItem -Recurse' }));
+    // A search whose pattern mentions Git is not a Git command.
+    expectPassed(bridge('Bash', { command: 'grep -n "git push" README.md' }));
+  });
+
+  it('lets a multi-line read-only Git check through and blocks a Git change on any of its lines', () => {
+    const readOnly = bridge('Bash', { command: 'git status --short\ngit diff --stat' });
+    expect(readOnly.exitCode, readOnly.stderr).toBe(0);
+    expect(readOnly.stdout).not.toContain('hard.git-mutation');
+    expectBlocked(bridge('Bash', { command: 'git status --short\ngit push' }), 'hard.git-mutation');
+    expectBlocked(bridge('PowerShell', { command: 'git diff --stat\ngit commit -am x' }), 'hard.git-mutation');
   });
 
   it('blocks the hard rules: Git changes, .git writes, JERRY data, user-only commands', () => {

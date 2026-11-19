@@ -1,15 +1,13 @@
-import type { ArtifactDecision, FinalReport } from '@jerry/contracts';
+import type { FinalReport } from '@jerry/contracts';
 import { EMOJI } from '@jerry/contracts/emoji';
-import { defineComponent, onMounted, ref, type PropType } from 'vue';
+import { defineComponent, onMounted, ref } from 'vue';
 import { api } from '../api';
 import { formatTime } from '../format';
 import { ATTENTION, LIST } from '../lib/classes';
 import { finalReportReviewRequested } from '../settings';
 import { handleError } from '../state';
 import { Emoji, resultEmoji } from './Emoji';
-import { Section } from './Section';
 import { StatusBadge } from './StatusBadge';
-import { Card, CardContent } from './ui/card';
 import { Skeleton } from './ui/skeleton';
 
 /** Only links to claude.ai Artifacts are shown as links; anything else stays text. */
@@ -188,42 +186,5 @@ export const FinalReportView = defineComponent({
         </section>
       );
     };
-  },
-});
-
-/** Every Artifact decision, newest first: links to the user's Artifacts, or "declined". */
-export const ArtifactsList = defineComponent({
-  name: 'ArtifactsList',
-  props: { decisions: { type: Array as PropType<ArtifactDecision[]>, required: true } },
-  setup(props) {
-    return () =>
-      props.decisions.length === 0 ? null : (
-        <Card class="artifacts py-2">
-          <CardContent>
-            <Section title={`Artifacts (${props.decisions.filter((decision) => decision.decision === 'created').length})`} emoji={EMOJI.artifact}>
-              <ul class={LIST}>
-                {props.decisions.map((decision) => {
-                  const link = safeArtifactLink(decision.url);
-                  return (
-                    <li key={decision.taskId}>
-                      <code class="font-mono text-xs">{decision.taskId}</code>{' '}
-                      {decision.decision === 'declined' ? (
-                        <span class="text-muted-foreground">declined{decision.reason === '' ? '' : `: ${decision.reason}`}</span>
-                      ) : link === null ? (
-                        <span>{decision.title}</span>
-                      ) : (
-                        <a href={link} target="_blank" rel="noopener noreferrer" class={LINK}>
-                          {decision.title}
-                        </a>
-                      )}{' '}
-                      {decision.kind !== null && <span class="text-muted-foreground text-xs">{decision.kind}</span>}
-                    </li>
-                  );
-                })}
-              </ul>
-            </Section>
-          </CardContent>
-        </Card>
-      );
   },
 });

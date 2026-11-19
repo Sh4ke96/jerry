@@ -41,20 +41,63 @@ const SED_ADDRESS = String.raw`(?:\d+(?:~\d+)?|\$|/(?:[^/\\]|\\.)*/I?)`;
 /** A sed script made only of print commands (p, =) on optional addresses or ranges, separated by ";". */
 const SED_PRINT_SCRIPT = new RegExp(String.raw`^\s*(?:${SED_ADDRESS}(?:\s*,\s*(?:${SED_ADDRESS}|\+\d+))?)?\s*!?\s*[p=]\s*(?:;\s*(?:${SED_ADDRESS}(?:\s*,\s*(?:${SED_ADDRESS}|\+\d+))?)?\s*!?\s*[p=]\s*)*;?\s*$`);
 
+/**
+ * Git subcommands that only read. Some of them also have writing forms; assessGit checks their
+ * arguments (branch, tag, remote, config, stash, worktree, reflog).
+ */
 const GIT_READ_ONLY_SUBCOMMANDS = new Set([
   'status', 'log', 'diff', 'show', 'rev-parse', 'ls-files', 'ls-tree', 'blame', 'describe', 'shortlog',
   'cat-file', 'grep', 'branch', 'remote', 'config', 'rev-list', 'merge-base', 'name-rev', 'reflog',
+  'for-each-ref', 'show-ref', 'show-branch', 'diff-tree', 'diff-index', 'diff-files', 'whatchanged',
+  'count-objects', 'check-ignore', 'check-attr', 'check-ref-format', 'ls-remote', 'cherry', 'range-diff',
+  'verify-commit', 'verify-tag', 'var', 'version', 'stash', 'worktree', 'tag',
 ]);
 
 /** Global git flags that never make a command write; --no-optional-locks even prevents index refreshes. */
-const GIT_SAFE_GLOBAL_FLAGS = new Set(['--no-pager', '-P', '--no-optional-locks']);
+const GIT_SAFE_GLOBAL_FLAGS = new Set([
+  '--no-pager', '-P', '--no-optional-locks', '--literal-pathspecs', '--glob-pathspecs', '--noglob-pathspecs',
+  '--icase-pathspecs', '--no-replace-objects', '--no-advice', '--version',
+]);
+/** Global git options whose value is the repository or working tree to read (-C <dir>, --git-dir, --work-tree). */
+const GIT_PATH_GLOBAL_OPTIONS = new Set(['-C', '--git-dir', '--work-tree']);
+/** `git -c key=value` settings that only change how output looks; any other key (alias.*, core.pager, diff.external, ...) can run programs. */
+const GIT_DISPLAY_CONFIG = /^(?:core\.quotepath|core\.abbrev|color\.[a-z]+(?:\.[a-z]+)?)=[^=]*$/i;
 
 const JERRY_READ_ONLY_COMMANDS = new Set(['status', 'doctor', 'events', 'help', '--help', '-h']);
 
-const GIT_BRANCH_READ_ONLY_ARGS = new Set(['--show-current', '-a', '--all', '-r', '--remotes', '-v', '-vv', '--list', '--no-color', '--color']);
+/** How a ref-listing command (branch, tag) reads its arguments; anything else creates, deletes or moves refs. */
+interface RefListOptions {
+  /** Flags that only change the listing. */
+  flags: ReadonlySet<string>;
+  flagPattern: RegExp;
+  /** Filter or format options that take a value (as --x=value or as the next word). */
+  values: ReadonlySet<string>;
+  /** Flags that put the command in listing mode, where other words are patterns, not new ref names. */
+  listing: ReadonlySet<string>;
+}
+const GIT_REF_FILTER_OPTIONS = new Set(['--contains', '--no-contains', '--merged', '--no-merged', '--points-at', '--sort', '--format']);
+const GIT_BRANCH_LIST: RefListOptions = {
+  flags: new Set(['--show-current', '--all', '--remotes', '-vv', '--verbose', '--no-color', '--color', '--column', '--no-column', '--no-abbrev', '-i', '--ignore-case', '--omit-empty']),
+  flagPattern: /^-[arv]+$|^--(?:color|column|abbrev)=/,
+  values: GIT_REF_FILTER_OPTIONS,
+  listing: new Set(['-l', '--list']),
+};
+const GIT_TAG_LIST: RefListOptions = {
+  flags: new Set(['--column', '--no-column', '-i', '--ignore-case', '--omit-empty', '--color', '--no-color']),
+  flagPattern: /^-n\d*$|^--(?:color|column)=/,
+  values: GIT_REF_FILTER_OPTIONS,
+  listing: new Set(['-l', '--list', '-v', '--verify']),
+};
 /** `git remote <first-arg> ...` forms that only read. */
 const GIT_REMOTE_READ_ONLY_FIRST_ARGS = new Set(['-v', '--verbose', 'show', 'get-url']);
-const GIT_CONFIG_READ_ONLY_ARGS = new Set(['--get', '--get-all', '--list', '-l', '--show-origin', '--show-scope', '--global', '--local', '--system', '--name-only']);
+const GIT_CONFIG_READ_ONLY_ARGS = new Set([
+  '--get', '--get-all', '--get-regexp', '--get-urlmatch', '--list', '-l', '--show-origin', '--show-scope', '--global',
+  '--local', '--system', '--worktree', '--name-only', '--null', '-z', '--includes', '--no-includes', '--all',
+]);
+/** git config options that ask for a read explicitly; with them, the other words are keys and patterns. */
+const GIT_CONFIG_GET_ARGS = new Set(['--get', '--get-all', '--get-regexp', '--get-urlmatch', '--list', '-l']);
+/** `git reflog` subcommands that delete reflog entries. */
+const GIT_REFLOG_WRITE_SUBCOMMANDS = new Set(['expire', 'delete', 'drop']);
 
 /** Redirections that only discard output. */
 const DISCARD_REDIRECTIONS = [/\b2>&1/g, /\d?>\s*\/dev\/null/g, /\d?>\s*\$null/gi, /\d?>\s*nul\b/gi];
@@ -250,9 +293,13 @@ function assessGit(args: string[]): ShellAssessment {
   let index = 0;
   while (index < args.length) {
     const arg = args[index]!;
-    if (GIT_SAFE_GLOBAL_FLAGS.has(arg)) {
+    if (GIT_SAFE_GLOBAL_FLAGS.has(arg) || /^--(?:git-dir|work-tree)=./.test(arg)) {
       index += 1;
-    } else if (arg === '-C') {
+    } else if (GIT_PATH_GLOBAL_OPTIONS.has(arg)) {
+      index += 2;
+    } else if (arg === '-c') {
+      const setting = args[index + 1] ?? '';
+      if (!GIT_DISPLAY_CONFIG.test(setting)) return writeCapable(`git global option -c ${setting} may change behaviour`);
       index += 2;
     } else if (arg.startsWith('-')) {
       return writeCapable(`git global option ${arg} may change behaviour`);
@@ -267,19 +314,67 @@ function assessGit(args: string[]): ShellAssessment {
   if (rest.some((arg) => arg.startsWith('--output') || arg === '-O' || arg.startsWith('--open-files-in-pager'))) {
     return writeCapable(`git ${subcommand} option writes or runs a pager`);
   }
-  if (subcommand === 'branch' && !rest.every((arg) => GIT_BRANCH_READ_ONLY_ARGS.has(arg))) {
-    return writeCapable('git branch with arguments can create or delete branches');
-  }
-  if (subcommand === 'remote' && rest.length > 0 && !GIT_REMOTE_READ_ONLY_FIRST_ARGS.has(rest[0]!)) {
-    return writeCapable('git remote can modify remotes');
-  }
-  if (subcommand === 'config' && !rest.some((arg) => arg === '--get' || arg === '--get-all' || arg === '--list' || arg === '-l')) {
-    return writeCapable('git config without --get/--list can write configuration');
-  }
-  if (subcommand === 'config' && !rest.every((arg) => GIT_CONFIG_READ_ONLY_ARGS.has(arg) || !arg.startsWith('-'))) {
-    return writeCapable('git config option may write configuration');
+  switch (subcommand) {
+    case 'branch':
+      if (!listsRefsOnly(rest, GIT_BRANCH_LIST)) return writeCapable('git branch with these arguments can create or delete branches');
+      break;
+    case 'tag':
+      if (!listsRefsOnly(rest, GIT_TAG_LIST)) return writeCapable('git tag with these arguments is not read-only (it can create or delete tags); git tag -l lists them');
+      break;
+    case 'remote':
+      if (rest.length > 0 && !GIT_REMOTE_READ_ONLY_FIRST_ARGS.has(rest[0]!)) return writeCapable('git remote can modify remotes');
+      break;
+    case 'config': {
+      const verdict = assessGitConfig(rest);
+      if (verdict !== null) return verdict;
+      break;
+    }
+    case 'stash':
+      if (rest[0] !== 'list' && rest[0] !== 'show') return writeCapable('git stash is not read-only (only git stash list and git stash show are)');
+      break;
+    case 'worktree':
+      if (rest[0] !== 'list') return writeCapable('git worktree is not read-only (only git worktree list is)');
+      break;
+    case 'reflog':
+      if (rest[0] !== undefined && GIT_REFLOG_WRITE_SUBCOMMANDS.has(rest[0])) return writeCapable(`git reflog ${rest[0]} is not read-only`);
+      break;
   }
   return { readOnly: true, reason: `git ${subcommand} is read-only` };
+}
+
+/**
+ * True when branch or tag arguments only list refs: known listing flags, filter options with their
+ * values, and patterns only in explicit listing mode (-l/--list). A bare word otherwise names a new ref.
+ */
+function listsRefsOnly(rest: readonly string[], options: RefListOptions): boolean {
+  const listing = rest.some((arg) => options.listing.has(arg));
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index]!;
+    if (!arg.startsWith('-')) {
+      if (!listing) return false;
+      continue;
+    }
+    if (options.listing.has(arg) || options.flags.has(arg) || options.flagPattern.test(arg)) continue;
+    const name = arg.split('=', 1)[0]!;
+    if (!options.values.has(name)) return false;
+    const next = rest[index + 1];
+    if (!arg.includes('=') && next !== undefined && !next.startsWith('-')) index += 1;
+  }
+  return true;
+}
+
+/** Null when git config only reads; otherwise why it may write. */
+function assessGitConfig(rest: readonly string[]): ShellAssessment | null {
+  if (!rest.every((arg) => !arg.startsWith('-') || GIT_CONFIG_READ_ONLY_ARGS.has(arg) || /^--(?:type|default)=/.test(arg))) {
+    return writeCapable('git config option may write configuration');
+  }
+  if (rest.some((arg) => GIT_CONFIG_GET_ARGS.has(arg))) return null;
+  const words = rest.filter((arg) => !arg.startsWith('-'));
+  // "git config list", "git config get <key>" (Git 2.46+) and "git config <key>" read one setting or all.
+  if (words[0] === 'list' && words.length === 1) return null;
+  if (words[0] === 'get' && words.length === 2) return null;
+  if (words.length === 1 && words[0]!.includes('.')) return null;
+  return writeCapable('git config without --get/--list or a single key can write configuration');
 }
 
 interface Segment {
@@ -290,7 +385,7 @@ interface Segment {
 }
 
 /**
- * Splits on ; & && || | outside quotes and collects words. Returns null on unbalanced quotes.
+ * Splits on ; & && || | and newlines outside quotes and collects words. Returns null on unbalanced quotes.
  * Any ">" outside quotes marks the segment as redirecting output; the word after it is its target
  * (">&2" duplicates a stream and has none).
  */
@@ -332,7 +427,8 @@ function splitTopLevel(command: string): Segment[] | null {
     if (char === '"' || char === "'") {
       quote = char;
       wordStarted = true;
-    } else if (char === ';' || char === '|' || char === '&') {
+    } else if (char === ';' || char === '|' || char === '&' || char === '\n') {
+      // A newline outside quotes ends a command like ";" does; inside quotes it stays in the word.
       // Backslash escapes are not interpreted: "\;" still splits, which can only make the
       // classifier stricter.
       endSegment();
@@ -382,18 +478,29 @@ const PACKAGE_MANAGER_VERSION = /\b(?:npm|pnpm|yarn)(?:\.cmd)?\s+version\b/i;
 const GH_READ_ONLY_VERBS = new Set(['view', 'list', 'status', 'diff', 'checks']);
 const GH_READ_ONLY_NOUNS = new Set(['pr', 'issue', 'repo', 'run', 'release', 'workflow']);
 
+/**
+ * Does the command change Git state? Every command of a multi-line command is judged on its own
+ * line. Words that mention Git are only data (a search for "git push") when nothing in the command
+ * runs its arguments: every part is on the read-only allowlist, and PowerShell has no script block
+ * or sub-expression. Anything JERRY cannot read with certainty counts as a change.
+ */
 export function assessGitUsage(command: string, dialect: ShellDialect): GitAssessment {
   const trimmed = command.trim();
   const mentionsGit = GIT_TOOL_MENTION.test(trimmed);
   if (PACKAGE_MANAGER_VERSION.test(trimmed)) return gitMutation('"<package manager> version" creates a Git commit and tag');
   if (!mentionsGit) return { mutating: false, reason: 'no Git tooling invoked' };
 
-  if (/[\r\n]/.test(trimmed)) return gitMutation('multi-line command invoking Git cannot be verified');
-  if (trimmed.includes('$(') || trimmed.includes('`')) return gitMutation('Git invoked inside a command substitution');
+  if (trimmed.includes('$(') || trimmed.includes('`')) {
+    return gitMutation('a command that mentions Git uses command substitution ($(...) or backticks), which JERRY cannot verify; run the read-only Git command on its own');
+  }
+  if (/[<>]\(/.test(trimmed)) return gitMutation('a command that mentions Git uses process substitution, which JERRY cannot verify');
 
-  const segments = splitTopLevel(trimmed);
+  // A backslash at the end of a Bash line continues the command on the next line.
+  const text = (dialect === 'bash' ? trimmed.replace(/\\\r?\n/g, ' ') : trimmed).replace(/\r/g, ' ');
+  const segments = splitTopLevel(text);
   if (segments === null) return gitMutation('Git command with unbalanced quotes cannot be verified');
 
+  const argumentsAreData = !(dialect === 'powershell' && /[({]/.test(text)) && segments.every((segment) => runsNothingElse(segment.words, dialect));
   for (const { words } of segments) {
     const [first, ...args] = words;
     if (first === undefined) continue;
@@ -405,11 +512,19 @@ export function assessGitUsage(command: string, dialect: ShellDialect): GitAsses
       return gitMutation(`${name} is a Git extension that can change repository state`);
     } else if (name === 'gh') {
       if (!isReadOnlyGh(args)) return gitMutation(`gh ${args.slice(0, 2).join(' ')} can change remote or local Git state`);
-    } else if (words.slice(1).some((word) => word.split(/\s+/).some((token) => isGitToolToken(token)))) {
+    } else if (!argumentsAreData && words.slice(1).some((word) => word.split(/[\s;&|(){}]+/).some((token) => isGitToolToken(token)))) {
       return gitMutation(`Git invoked indirectly through "${first}"`);
     }
   }
   return { mutating: false, reason: `read-only Git usage (${dialect})` };
+}
+
+/** True when a command part only reads and never runs its arguments (read-only allowlist, read-only gh). */
+function runsNothingElse(words: string[], dialect: ShellDialect): boolean {
+  const [first, ...args] = words;
+  if (first === undefined) return true;
+  if (toolName(first) === 'gh' && !/[\\/]/.test(first)) return isReadOnlyGh(args);
+  return assessSegment(words, dialect).readOnly;
 }
 
 function gitMutation(reason: string): GitAssessment {

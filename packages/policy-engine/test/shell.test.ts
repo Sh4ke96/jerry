@@ -59,6 +59,160 @@ describe('assessGitUsage', () => {
   ])('PowerShell: %s changes Git state', (command) => {
     expect(assessGitUsage(command, 'powershell').mutating).toBe(true);
   });
+
+  describe('read-only checks are not mistaken for Git changes', () => {
+    it.each([
+      // Searches and prints whose arguments merely mention Git (blocked before JRY-0059).
+      ['grep -n "git" packages/policy-engine/test/shell.test.ts | head -80', 'bash'],
+      ['rg "git push" src', 'bash'],
+      ['grep -rn "hard.git-mutation" tests/integration', 'bash'],
+      ['echo "run git status first"', 'bash'],
+      ['cat a.ts && grep -n "git commit" b.ts | wc -l', 'bash'],
+      ['Select-String -Path src\\shell.ts -Pattern "git push"', 'powershell'],
+      ['Get-Content README.md | Select-String git', 'powershell'],
+      ['gh pr view 12 | grep git', 'bash'],
+      // Several lines, each read-only.
+      ['git status\ngit diff --stat', 'bash'],
+      ['cd sub\r\ngit log --oneline -5\r\ngit show HEAD --stat', 'bash'],
+      ['git log \\\n  --oneline -5', 'bash'],
+      ['git status\ngit diff --stat', 'powershell'],
+      // Global options that only change how Git reads or prints.
+      ['git -c core.quotepath=false diff --stat', 'bash'],
+      ['git -c color.ui=never log --oneline', 'powershell'],
+      ['git --version', 'bash'],
+      ['git --git-dir=../other/.git log -1', 'bash'],
+      ['git --work-tree ../other --git-dir ../other/.git status', 'bash'],
+      ['git --literal-pathspecs ls-files', 'bash'],
+      // More read-only subcommands and listing forms.
+      ['git stash list', 'bash'],
+      ['git stash show -p stash@{0}', 'bash'],
+      ['git worktree list --porcelain', 'bash'],
+      ['git tag', 'bash'],
+      ['git tag -l "v1.*"', 'bash'],
+      ['git tag --list --sort=-creatordate', 'bash'],
+      ['git tag --contains HEAD', 'bash'],
+      ['git branch -a', 'bash'],
+      ['git branch -av', 'bash'],
+      ['git branch --contains abc123', 'bash'],
+      ['git branch --merged master', 'bash'],
+      ['git branch --list "feat*"', 'bash'],
+      ['git branch --sort=-committerdate --format=%(refname:short)', 'bash'],
+      ['git config user.name', 'bash'],
+      ['git config --global core.autocrlf', 'bash'],
+      ['git config get user.email', 'bash'],
+      ['git config list', 'bash'],
+      ['git config --get-regexp alias', 'bash'],
+      ['git for-each-ref refs/heads', 'bash'],
+      ['git show-ref --heads', 'bash'],
+      ['git ls-remote origin', 'bash'],
+      ['git diff-tree --no-commit-id --name-only -r HEAD', 'bash'],
+      ['git check-ignore -v dist/x.js', 'bash'],
+      ['git count-objects -v', 'bash'],
+      ['git cherry -v master', 'bash'],
+      ['git reflog -10', 'bash'],
+      ['git reflog show master', 'bash'],
+    ] as const)('%s', (command, dialect) => {
+      expect(assessGitUsage(command, dialect)).toMatchObject({ mutating: false });
+    });
+  });
+
+  describe('every Git change stays refused', () => {
+    it.each([
+      ['git merge feature', 'not read-only'],
+      ['git rebase master', 'not read-only'],
+      ['git checkout master', 'not read-only'],
+      ['git reset --hard', 'not read-only'],
+      ['git cherry-pick abc', 'not read-only'],
+      ['git revert HEAD', 'not read-only'],
+      ['git clean -fd', 'not read-only'],
+      ['git rm x', 'not read-only'],
+      ['git mv a b', 'not read-only'],
+      ['git apply x.patch', 'not read-only'],
+      ['git am x.patch', 'not read-only'],
+      ['git gc', 'not read-only'],
+      ['git update-ref refs/heads/x HEAD', 'not read-only'],
+      ['git symbolic-ref HEAD refs/heads/x', 'not read-only'],
+      ['git notes add -m x', 'not read-only'],
+      ['git submodule update', 'not read-only'],
+      ['git stash pop', 'git stash is not read-only'],
+      ['git stash drop', 'git stash is not read-only'],
+      ['git stash push -m x', 'git stash is not read-only'],
+      ['git stash list extra && git stash apply', 'git stash is not read-only'],
+      ['git worktree add ../x', 'git worktree is not read-only'],
+      ['git worktree remove ../x', 'git worktree is not read-only'],
+      ['git tag -a v1 -m release', 'git tag with these arguments'],
+      ['git tag -d v1', 'git tag with these arguments'],
+      ['git tag -f v1', 'git tag with these arguments'],
+      ['git tag -l -d v1', 'git tag with these arguments'],
+      ['git tag --contains HEAD v2', 'git tag with these arguments'],
+      ['git branch feature', 'create or delete'],
+      ['git branch -m old new', 'create or delete'],
+      ['git branch -c old new', 'create or delete'],
+      ['git branch -f master HEAD~1', 'create or delete'],
+      ['git branch -d old', 'create or delete'],
+      ['git branch --set-upstream-to=origin/x', 'create or delete'],
+      ['git branch -u origin/x', 'create or delete'],
+      ['git branch --contains abc new-branch', 'create or delete'],
+      ['git branch --edit-description', 'create or delete'],
+      ['git config user.name x', 'without --get'],
+      ['git config set user.name x', 'without --get'],
+      ['git config --global user.email x@y', 'without --get'],
+      ['git config --unset user.name', 'option may write'],
+      ['git config --add x.y z', 'option may write'],
+      ['git config --replace-all x.y z', 'option may write'],
+      ['git config -e', 'option may write'],
+      ['git config core', 'without --get'],
+      ['git reflog expire --expire=now --all', 'git reflog expire'],
+      ['git reflog delete HEAD@{1}', 'git reflog delete'],
+      ['git -c core.pager=rm log', 'global option'],
+      ['git -c diff.external=x diff', 'global option'],
+      ['git -c core.fsmonitor=x status', 'global option'],
+      ['git -c color.ui=never -c alias.st=!rm st', 'global option'],
+      ['git -c core.quotepath=false commit -m x', 'not read-only'],
+      ['git --exec-path=x status', 'global option'],
+      ['git --git-dir=../x/.git push', 'not read-only'],
+      // Multi-line: any line that changes Git refuses the whole command.
+      ['git status\ngit push', 'not read-only'],
+      ['git status\r\ngit commit -m x', 'not read-only'],
+      ['cd sub\n  git pull', 'not read-only'],
+      ['git log --oneline \\\n  && git push', 'not read-only'],
+      ['git status; \\\ngit push', 'not read-only'],
+      ['if true; then\n  git merge x\nfi', 'not read-only'],
+      ['bash <<EOF\ngit push\nEOF', 'not read-only'],
+      ['bash -c "git status\ngit push"', 'indirectly'],
+      // Something in the command runs its arguments: words that mention Git count.
+      ['echo git push | bash', 'indirectly'],
+      ['echo "git push" | sh', 'indirectly'],
+      ['rg -l x | xargs git add', 'indirectly'],
+      ['grep -l x src | xargs git rm', 'indirectly'],
+      ['bash -c "echo x;git push"', 'indirectly'],
+      ['sh -c "true&&git commit -m x"', 'indirectly'],
+      ['find . -name x -exec git add {} ;', 'indirectly'],
+      ['rg --pre git x', 'indirectly'],
+      ['GIT_DIR=x git status', 'indirectly'],
+      ['env git push', 'indirectly'],
+      ['cat <(git push)', 'process substitution'],
+      ['diff <(git show HEAD:a) a', 'process substitution'],
+      ['git -C "$(git rev-parse --show-toplevel)" status', 'substitution'],
+    ])('%s (%s)', (command, reason) => {
+      const result = assessGitUsage(command, 'bash');
+      expect(result.mutating, command).toBe(true);
+      expect(result.reason).toContain(reason);
+    });
+
+    it.each([
+      'Get-ChildItem | Where-Object { git push }',
+      'Select-String -Pattern x | ForEach-Object { git add $_.Path }',
+      'Write-Output "git push" | Invoke-Expression',
+      'echo "git push" | iex',
+      'git status\ngit push origin master',
+      'Select-String git (git push)',
+      'cmd /c "git push"',
+      'pwsh -Command "git commit -m x"',
+    ])('PowerShell: %s', (command) => {
+      expect(assessGitUsage(command, 'powershell').mutating, command).toBe(true);
+    });
+  });
 });
 
 const readOnlyBash = [

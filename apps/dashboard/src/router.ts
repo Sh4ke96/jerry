@@ -5,10 +5,10 @@ import { ref } from 'vue';
  * after `#` that survives a reload and works with the browser's back and forward buttons.
  */
 
-export type Section = 'overview' | 'tasks' | 'projects' | 'workspaces' | 'skills' | 'timeline' | 'data' | 'evals' | 'settings';
+export type Section = 'overview' | 'tasks' | 'artifacts' | 'projects' | 'workspaces' | 'skills' | 'timeline' | 'data' | 'evals' | 'settings';
 
 export type Route =
-  | { section: 'overview' | 'timeline' | 'data' | 'settings' }
+  | { section: 'overview' | 'artifacts' | 'timeline' | 'data' | 'settings' }
   | { section: 'tasks'; taskId?: string }
   | { section: 'projects'; repoRoot?: string }
   | { section: 'workspaces'; id: number }
@@ -18,7 +18,7 @@ export type Route =
 /** Eval run IDs as Core issues them. */
 const EVAL_RUN_ID = /^EVR-\d+$/;
 
-const SECTIONS: ReadonlySet<string> = new Set<Section>(['overview', 'tasks', 'projects', 'workspaces', 'skills', 'timeline', 'data', 'evals', 'settings']);
+const SECTIONS: ReadonlySet<string> = new Set<Section>(['overview', 'tasks', 'artifacts', 'projects', 'workspaces', 'skills', 'timeline', 'data', 'evals', 'settings']);
 
 /** Skill names: folder names, or JERRY's own ("jerry:plan"). */
 const SKILL_NAME = /^(jerry:)?[a-z0-9][a-z0-9-]{0,63}$/;

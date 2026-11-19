@@ -1,10 +1,9 @@
-import type { ArtifactDecision, Workspace } from '@jerry/contracts';
+import type { Workspace } from '@jerry/contracts';
 import { EMOJI } from '@jerry/contracts/emoji';
 import { ChevronDown, FolderGit2, Search } from '@lucide/vue';
 import { computed, defineComponent, onMounted, reactive, ref } from 'vue';
 import { api } from '../api';
 import { Emoji } from '../components/Emoji';
-import { ArtifactsList } from '../components/FinalReport';
 import { TaskTile } from '../components/TaskTile';
 import { Button } from '../components/ui/button';
 import { Card, CardDescription, CardHeader, CardTitle } from '../components/ui/card';
@@ -13,7 +12,7 @@ import { Input } from '../components/ui/input';
 import { FilterTabs } from '../components/FilterTabs';
 import { CHIP } from '../lib/classes';
 import { insideRoot, projectName, TASK_FILTERS, taskTouches, type TaskFilter } from '../lib/tasks';
-import { handleError, state } from '../state';
+import { state } from '../state';
 
 /** All projects in the project filter. */
 const ANY_PROJECT = '*';
@@ -27,9 +26,6 @@ export const taskFilters = reactive<{ filter: TaskFilter; project: string; searc
 export const Tasks = defineComponent({
   name: 'Tasks',
   setup() {
-    const artifacts = ref<ArtifactDecision[]>([]);
-    onMounted(() => void api.artifacts().then((list) => (artifacts.value = list), handleError));
-
     const workspaces = ref<Workspace[]>([]);
     onMounted(() => void api.workspaces().then((list) => (workspaces.value = list), () => undefined));
     const chosenWorkspace = computed(() => (taskFilters.project.startsWith(WORKSPACE_PREFIX) ? workspaces.value.find((workspace) => `${WORKSPACE_PREFIX}${workspace.id}` === taskFilters.project) : undefined));
@@ -136,7 +132,6 @@ export const Tasks = defineComponent({
             ))}
           </div>
         )}
-        <ArtifactsList decisions={artifacts.value} />
       </div>
     );
   },

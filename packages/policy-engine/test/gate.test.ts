@@ -326,6 +326,36 @@ describe('hard rules: always blocked, with or without a plan, outside projects t
       expect(evaluateGate(shell(command), context()).verdict).not.toBe('DENY');
     }
   });
+
+  it.each([
+    ['grep -n "git" packages/policy-engine/test/shell.test.ts | head -80', 'Bash'],
+    ['rg "git push" src', 'Bash'],
+    ['git status\ngit diff --stat', 'Bash'],
+    ['git -c core.quotepath=false diff --stat', 'Bash'],
+    ['git stash list', 'PowerShell'],
+    ['git branch --contains HEAD', 'PowerShell'],
+    ['git config user.name', 'Bash'],
+    ['Select-String -Path README.md -Pattern "git push"', 'PowerShell'],
+  ])('lets the read-only check %s (%s) through', (command, tool) => {
+    for (const ctx of [context(), context(approved)]) {
+      expect(evaluateGate(shell(command, tool), ctx).ruleId).not.toBe('hard.git-mutation');
+    }
+  });
+
+  it.each([
+    ['git status\ngit push', 'Bash'],
+    ['echo git push | bash', 'Bash'],
+    ['git stash pop', 'Bash'],
+    ['git tag v2', 'PowerShell'],
+    ['git branch -D old', 'PowerShell'],
+    ['git reflog expire --expire=now --all', 'Bash'],
+    ['git -c alias.x=!rm x', 'Bash'],
+    ['Get-ChildItem | Where-Object { git push }', 'PowerShell'],
+  ])('still blocks %s (%s)', (command, tool) => {
+    for (const ctx of [context(), context(approved)]) {
+      expect(evaluateGate(shell(command, tool), ctx)).toMatchObject({ verdict: 'DENY', ruleId: 'hard.git-mutation' });
+    }
+  });
 });
 
 describe('computePlanHash', () => {
