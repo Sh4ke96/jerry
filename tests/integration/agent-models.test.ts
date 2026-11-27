@@ -73,7 +73,7 @@ describe('models of the read-only subagents (Core API)', () => {
   const asBrowser = (auth: { cookie: string; csrf?: string }, method: 'GET' | 'POST', url: string, payload?: Payload): Promise<LightMyRequestResponse> =>
     app.inject({ method, url, headers: { host: HOST, cookie: auth.cookie, origin: ORIGIN, ...(auth.csrf === undefined ? {} : { 'x-jerry-csrf': auth.csrf }) }, ...(payload === undefined ? {} : { payload }) });
 
-  it('lists the six read-only subagents and three routine skills with the plugin defaults, which the shipped files carry', async () => {
+  it('lists the seven read-only subagents and three routine skills with the plugin defaults, which the shipped files carry', async () => {
     const response = (await asCli('GET', '/api/v1/agents/models')).json() as AgentModelsResponse;
     expect(response.problems).toEqual([]);
     expect(response.agents.map((agent) => agent.role)).toEqual([
@@ -83,6 +83,7 @@ describe('models of the read-only subagents (Core API)', () => {
       'jerry-correctness-reviewer',
       'jerry-security-reviewer',
       'jerry-design-reviewer',
+      'jerry-flow-analyst',
       'jerry:report',
       'jerry:commit-message',
       'jerry:artifact',
@@ -91,6 +92,8 @@ describe('models of the read-only subagents (Core API)', () => {
     // The report stays on the session's model: a skill's model lasts for the rest of its turn.
     expect(response.agents.find((agent) => agent.role === 'jerry:report')).toMatchObject({ model: 'inherit', effort: 'default' });
     expect(response.agents.find((agent) => agent.role === 'jerry-quality-analyst')).toEqual({ role: 'jerry-quality-analyst', phase: 'analysis', model: 'claude-sonnet-5-5', effort: 'medium', defaults: { model: 'claude-sonnet-5-5', effort: 'medium' } });
+    // The flow analyst is a model choice of its own phase.
+    expect(response.agents.find((agent) => agent.role === 'jerry-flow-analyst')).toMatchObject({ phase: 'flows', defaults: { model: 'claude-sonnet-5-5', effort: 'medium' } });
     for (const agent of response.agents) expect(installed(agent.role)).toEqual(agent.defaults);
     // The implementer is not a model choice: it keeps the session's model.
     expect(installed('jerry-implementer')).toEqual({ model: 'inherit', effort: 'default' });

@@ -10,8 +10,14 @@ import { Label } from './ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from './ui/select';
 import { Loading } from './ui/spinner';
 
+/** The phases of read-only subagents a JERRY skill starts. */
+export type SubagentPhase = 'analysis' | 'review' | 'flows';
+
 /** The JERRY skills that start read-only subagents, and the phase of those subagents. */
-export const SKILL_AGENT_PHASE: Readonly<Record<string, 'analysis' | 'review'>> = { 'jerry:analyze': 'analysis', 'jerry:review': 'review' };
+export const SKILL_AGENT_PHASE: Readonly<Record<string, SubagentPhase>> = { 'jerry:analyze': 'analysis', 'jerry:review': 'review', 'jerry:flows': 'flows' };
+
+/** What the subagents of a phase are called in the card's text. */
+const PHASE_AGENT: Record<SubagentPhase, string> = { analysis: 'analyst', review: 'reviewer', flows: 'flow analyst' };
 
 const MODEL_LABEL: Record<AgentModelEntry['model'], string> = {
   'claude-opus-5-5': 'Opus 5.5',
@@ -29,6 +35,7 @@ const ROLE_LABEL: Record<string, string> = {
   'jerry-correctness-reviewer': 'Correctness reviewer',
   'jerry-security-reviewer': 'Security reviewer',
   'jerry-design-reviewer': 'Design reviewer',
+  'jerry-flow-analyst': 'Flow analyst',
   'jerry:report': 'This skill',
   'jerry:commit-message': 'This skill',
   'jerry:artifact': 'This skill',
@@ -42,8 +49,8 @@ const ROLE_LABEL: Record<string, string> = {
 export const AgentModels = defineComponent({
   name: 'AgentModels',
   props: {
-    /** The subagents of this phase (on /jerry:analyze or /jerry:review). */
-    phase: { type: String as PropType<'analysis' | 'review'>, default: undefined },
+    /** The subagents of this phase (on /jerry:analyze, /jerry:review or /jerry:flows). */
+    phase: { type: String as PropType<SubagentPhase>, default: undefined },
     /** One routine skill itself ("jerry:report"): its own model and effort. */
     role: { type: String, default: undefined },
   },
@@ -142,7 +149,7 @@ export const AgentModels = defineComponent({
           </CardTitle>
           <CardDescription>
             {props.role === undefined
-              ? `The model and reasoning effort of each read-only ${props.phase === 'analysis' ? 'analyst' : 'reviewer'} this skill starts. A smaller model or a lower effort uses fewer tokens; the session's settings apply to everything else. Saved as soon as you change it.`
+              ? `The model and reasoning effort of each read-only ${PHASE_AGENT[props.phase ?? 'review']} this skill starts. A smaller model or a lower effort uses fewer tokens; the session's settings apply to everything else. Saved as soon as you change it.`
               : "The model and reasoning effort this skill runs on. Claude Code applies them from the moment the skill starts until the end of that turn, so whatever Claude does after it in the same turn runs on them too. A smaller model or a lower effort uses fewer tokens. Saved as soon as you change it."}
           </CardDescription>
         </CardHeader>

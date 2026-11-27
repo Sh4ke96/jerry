@@ -44,7 +44,7 @@ const common = {
   logLevel: 'warning',
 };
 
-const [bridgeBuild, statuslineBuild] = await Promise.all([
+const [bridgeBuild, statuslineBuild, , , , mapWorkerBuild] = await Promise.all([
   build({ ...common, entryPoints: [path.join(root, 'apps/hook-bridge/src/main.ts')], outfile: path.join(dist, 'plugin/hooks/bridge.mjs'), minify: true, metafile: true }),
   // The status-line script `jerry install` copies to JERRY_HOME/runtime/statusline (Claude Code's
   // "statusLine" setting cannot come from a plugin).
@@ -58,6 +58,15 @@ const [bridgeBuild, statuslineBuild] = await Promise.all([
     banner: { js: "import { createRequire as __jerryCreateRequire } from 'node:module'; const require = __jerryCreateRequire(import.meta.url);" },
   }),
   build({ ...common, entryPoints: [path.join(root, 'apps/cli/src/main.ts')], outfile: path.join(dist, 'cli/jerry.mjs'), banner: { js: '#!/usr/bin/env node' } }),
+  // The project map's worker thread: Core starts it from the file next to core.mjs (map-service.ts),
+  // and `jerry install` copies the whole dist/core folder into the runtime, so it ships with Core.
+  build({
+    ...common,
+    entryPoints: [path.join(root, 'apps/core/src/map-worker.ts')],
+    outfile: path.join(dist, 'core/map-worker.mjs'),
+    metafile: true,
+    banner: { js: "import { createRequire as __jerryCreateRequire } from 'node:module'; const require = __jerryCreateRequire(import.meta.url);" },
+  }),
 ]);
 
 // The bridge starts on every guarded tool call and the status line on every refresh; both must stay
@@ -72,6 +81,10 @@ for (const [name, result] of [
     throw new Error(`The ${name} bundle must not include heavy dependencies; found:\n  ${forbidden.slice(0, 5).join('\n  ')}`);
   }
 }
+// The map worker only reads files: Core's server and database stay out of it.
+const WORKER_FORBIDDEN = [/[\\/]kysely@/, /[\\/]fastify@/];
+const workerForbidden = Object.keys(mapWorkerBuild.metafile.inputs).filter((input) => WORKER_FORBIDDEN.some((pattern) => pattern.test(input)));
+if (workerForbidden.length > 0) throw new Error(`The map worker bundle must not include Core's server or database; found:\n  ${workerForbidden.slice(0, 5).join('\n  ')}`);
 
 // Dashboard: Vue components compiled ahead of time (no runtime template compiler, so the page
 // runs under a CSP without 'unsafe-eval'); no inlined assets, so the CSP needs no data: scripts or
@@ -87,7 +100,7 @@ await viteBuild({
 });
 writeIcons(path.join(dashboardDir, 'icons'));
 
-for (const file of ['plugin/hooks/bridge.mjs', 'plugin/statusline/statusline.mjs', 'plugin/mcp/server.mjs', 'core/core.mjs', 'cli/jerry.mjs']) {
+for (const file of ['plugin/hooks/bridge.mjs', 'plugin/statusline/statusline.mjs', 'plugin/mcp/server.mjs', 'core/core.mjs', 'core/map-worker.mjs', 'cli/jerry.mjs']) {
   const size = fs.statSync(path.join(dist, file)).size;
   console.log(`dist/${file}  ${(size / 1024).toFixed(1)} KiB`);
 }

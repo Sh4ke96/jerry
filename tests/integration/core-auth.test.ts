@@ -40,6 +40,8 @@ const AGENT_WRITES = [
   'POST /tasks/:taskId/reviews/finish',
   'POST /tasks/:taskId/fix-plan',
   'POST /tasks/:taskId/fixes',
+  // The flow analyst's business flow: saved as a draft only, which the user alone accepts or deletes.
+  'POST /flows',
 ].map((route) => route.replace(' /', ` ${API}/`));
 
 /** User decisions named in the plan; each must refuse the agent token. */
@@ -72,6 +74,17 @@ const PINNED: Record<string, AccessClass> = {
   'GET /history': 'AGENT',
   'GET /tasks': 'READ',
   'GET /settings': 'READ',
+  // Project maps: Claude reads them (get_project_map), only the user rescans.
+  'POST /map/scan': 'USER_DECISION',
+  'GET /map': 'READ',
+  'GET /map/query': 'READ',
+  'GET /workspaces/:name/map': 'READ',
+  // Business flows: the flow analyst submits drafts, anyone reads, only the user accepts or deletes.
+  'POST /flows': 'AGENT',
+  'GET /flows': 'READ',
+  'GET /flows/:id': 'READ',
+  'POST /flows/:id/accept': 'USER_DECISION',
+  'POST /flows/:id/delete': 'USER_DECISION',
 };
 
 const key = (entry: { method: string; url: string }): string => `${entry.method} ${entry.url}`;

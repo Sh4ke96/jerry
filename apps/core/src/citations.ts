@@ -10,19 +10,8 @@ import { fingerprintFiles } from './git-reader.js';
  * such citations visible. Files are read only to count lines and hash them, never stored.
  */
 export function checkCitations(repoRoot: string, report: AnalysisReport): { checked: number; missingFiles: string[]; outOfRange: string[]; fileHashes: Record<string, string> } {
-  const lineCounts = new Map<string, number | null>();
-  const linesOf = (relative: string): number | null => {
-    if (!lineCounts.has(relative)) {
-      try {
-        const full = path.join(repoRoot, ...relative.split('/'));
-        const stat = fs.statSync(full);
-        lineCounts.set(relative, stat.isFile() && stat.size <= 4 * 1024 * 1024 ? fs.readFileSync(full, 'utf8').split(/\r?\n/).length : stat.isFile() ? Number.MAX_SAFE_INTEGER : null);
-      } catch {
-        lineCounts.set(relative, null);
-      }
-    }
-    return lineCounts.get(relative) ?? null;
-  };
+  const countLines = createLineCounter();
+  const linesOf = (relative: string): number | null => countLines(repoRoot, relative);
   const missing = new Set<string>();
   const outOfRange: string[] = [];
   let checked = 0;
@@ -55,3 +44,27 @@ export function checkCitations(repoRoot: string, report: AnalysisReport): { chec
 
 /** Files hashed per report: an analyst reads tens, not thousands. */
 const MAX_HASHED_FILES = 200;
+/** Larger files are not read to count lines: every line cited in them counts as present. */
+const MAX_COUNTED_BYTES = 4 * 1024 * 1024;
+
+/**
+ * Counts the lines of repository files (repo-relative, forward slashes), each file once per
+ * counter: null for a file that is missing or is not a file. Analysis citations and flow evidence
+ * share it; each item names its own repository root.
+ */
+export function createLineCounter(): (repoRoot: string, relative: string) => number | null {
+  const lineCounts = new Map<string, number | null>();
+  return (repoRoot, relative) => {
+    const key = `${repoRoot}\n${relative}`;
+    if (!lineCounts.has(key)) {
+      try {
+        const full = path.join(repoRoot, ...relative.split('/'));
+        const stat = fs.statSync(full);
+        lineCounts.set(key, stat.isFile() && stat.size <= MAX_COUNTED_BYTES ? fs.readFileSync(full, 'utf8').split(/\r?\n/).length : stat.isFile() ? Number.MAX_SAFE_INTEGER : null);
+      } catch {
+        lineCounts.set(key, null);
+      }
+    }
+    return lineCounts.get(key) ?? null;
+  };
+}

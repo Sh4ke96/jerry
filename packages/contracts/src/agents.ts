@@ -6,7 +6,8 @@
 
 export const MAX_SUBAGENTS = 3;
 
-export type AgentPhase = 'analysis' | 'implementation' | 'review';
+/** flows: the read-only flow analysts /jerry:flows starts to describe business flows on the project map. */
+export type AgentPhase = 'analysis' | 'implementation' | 'review' | 'flows';
 
 /**
  * Models a read-only subagent can run on: the value of the agent's `model:` frontmatter. inherit
@@ -47,6 +48,7 @@ export const AGENT_ROLES: readonly AgentRole[] = [
   { id: 'jerry-correctness-reviewer', phase: 'review', readOnly: true, covers: ['correctness', 'tests and coverage'], defaults: { model: 'claude-opus-5-5', effort: 'high' } },
   { id: 'jerry-security-reviewer', phase: 'review', readOnly: true, covers: ['security', 'API contracts'], defaults: { model: 'claude-opus-5-5', effort: 'high' } },
   { id: 'jerry-design-reviewer', phase: 'review', readOnly: true, covers: ['architecture', 'code quality', 'UX and accessibility'], defaults: { model: 'claude-sonnet-5-5', effort: 'medium' } },
+  { id: 'jerry-flow-analyst', phase: 'flows', readOnly: true, covers: ['business flows on the project map, in plain language'], defaults: { model: 'claude-sonnet-5-5', effort: 'medium' } },
 ];
 
 /** The read-only roles whose model and effort the user picks. */

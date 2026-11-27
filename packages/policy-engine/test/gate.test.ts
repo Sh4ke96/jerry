@@ -289,6 +289,16 @@ describe('hard rules: always blocked, with or without a plan, outside projects t
     expect(evaluateGate(shell('node dist/cli/jerry.mjs task list --all'), context()).verdict).toBe('PASS');
     expect(evaluateGate(shell('jerry repo scan . --json'), context()).verdict).toBe('PASS');
     expect(evaluateGate(shell('jerry repo scan; rm -rf src'), context()).verdict).not.toBe('PASS');
+    // Reading the project map shapes only what is read.
+    expect(evaluateGate(shell('jerry repo map --search Cart --json'), context()).verdict).toBe('PASS');
+    expect(evaluateGate(shell('node dist/cli/jerry.mjs workspace map Pobudka --through "POST /carts/items" --depth 8'), context()).verdict).toBe('PASS');
+    expect(evaluateGate(shell('jerry repo map D:\\Work\\api --search Cart --depth=3'), context()).verdict).toBe('PASS');
+    expect(evaluateGate(shell('jerry workspace map Pobudka; rm -rf src'), context()).verdict).not.toBe('PASS');
+    // A map command takes at most one path (repo) or exactly one name (workspace): an extra word could
+    // be a later subcommand that changes state through Core with the user's token.
+    for (const command of ['jerry repo map flows accept FLW-1', 'jerry repo map . extra', 'jerry workspace map shop accept FLW-1', 'jerry workspace map', 'jerry repo map --purge']) {
+      expect(evaluateGate(shell(command), context()).verdict, command).not.toBe('PASS');
+    }
     expect(evaluateGate(shell('curl -c c.txt "http://127.0.0.1:47823/ui/login?code=abc"'), context()).ruleId).toBe('hard.core-api');
     expect(evaluateGate(shell('curl -X POST http://127.0.0.1:5555/api/v1/tasks/JRY-0001/approvals'), context(approved)).ruleId).toBe('hard.core-api');
     expect(evaluateGate(shell('curl -X POST http://127.0.0.1:5555/api/v1/tasks/JRY-0001/final-checks'), context(approved)).ruleId).toBe('hard.core-api');

@@ -67,6 +67,12 @@ const TABLE_CATEGORY: Readonly<Record<string, DataCategory>> = {
   projects: 'projects',
   repositories: 'projects',
   project_profiles: 'projects',
+  // Project maps are a cache of the projects, like their profiles.
+  project_map_files: 'projects',
+  project_maps: 'projects',
+  // Business flows are Claude's written accounts that the user accepts, not a cache to rebuild: they
+  // count with the analysts' reports (DATA_CATEGORIES is a closed list of the contracts).
+  project_flows: 'analysis',
   eval_runs: 'evals',
   eval_baselines: 'evals',
   eval_labels: 'evals',
@@ -94,9 +100,22 @@ const TASK_TABLES = [
 
 /** Task rows that name a subagent run; a run still named by one of them is kept. */
 const AGENT_REFERENCES = ['analysis_reports', 'review_submissions', 'implementer_assignments', 'findings', 'test_runs'] as const;
-const AGENT_STILL_REFERENCED = AGENT_REFERENCES.map((table) => `SELECT agent_id FROM ${table} WHERE agent_id IS NOT NULL`).join(' UNION ');
+const AGENT_STILL_REFERENCED = [
+  ...AGENT_REFERENCES.map((table) => `SELECT agent_id FROM ${table} WHERE agent_id IS NOT NULL`),
+  // A flow names the subagent that wrote it (it belongs to no task, so it is not in AGENT_REFERENCES).
+  'SELECT author_agent_id FROM project_flows WHERE author_agent_id IS NOT NULL',
+].join(' UNION ');
 
 const IN_JSON = 'IN (SELECT value FROM json_each(?))';
+
+/** Map scans (project_maps) older than a cutoff of repositories that are in no project now (needs the path functions). */
+const OLD_FOREIGN_MAPS = 'SELECT m.repo_root FROM project_maps m WHERE COALESCE(m.scanned_at, \'\') < ? AND NOT EXISTS (SELECT 1 FROM projects p WHERE jerry_inside(m.repo_root, p.repo_root))';
+/**
+ * Flows created before a cutoff whose scope is gone: a repository that is in no project now, or a
+ * workspace that was deleted (needs the path functions).
+ */
+const OLD_ORPHAN_FLOWS =
+  "created_at < ? AND ((repo_root IS NOT NULL AND NOT EXISTS (SELECT 1 FROM projects p WHERE jerry_inside(project_flows.repo_root, p.repo_root))) OR (workspace_id IS NOT NULL AND workspace_id NOT IN (SELECT id FROM workspaces)))";
 
 export interface DataContext {
   store: StateStore;
@@ -182,6 +201,7 @@ function cutoff(now: Date, days: number | undefined): string | null {
 }
 
 function planPrune(raw: Raw, store: StateStore, options: PruneOptions, now: Date): PrunePlan {
+  registerPathFunctions(raw);
   const cutoffs = { done: cutoff(now, options.doneOlderThanDays), events: cutoff(now, options.eventsOlderThanDays), evals: cutoff(now, options.evalsOlderThanDays) };
   const steps: Step[] = [];
   let tasks: string[] = [];
@@ -202,6 +222,11 @@ function planPrune(raw: Raw, store: StateStore, options: PruneOptions, now: Date
       { table: 'usage_snapshots', where: 'at < ?', params: [cutoffs.events] },
       { table: 'usage_limits', where: 'at < ?', params: [cutoffs.events] },
       { table: 'usage_jerry_share', where: 'bucket_minute < ?', params: [cutoffs.events] },
+      // Maps of repositories that are no longer projects, scanned before the cutoff: nothing reads them.
+      { table: 'project_map_files', where: `repo_root IN (${OLD_FOREIGN_MAPS})`, params: [cutoffs.events] },
+      { table: 'project_maps', where: `repo_root IN (${OLD_FOREIGN_MAPS})`, params: [cutoffs.events] },
+      // Flows only of repositories that are no longer projects (or of deleted workspaces): a project's flows stay.
+      { table: 'project_flows', where: OLD_ORPHAN_FLOWS, params: [cutoffs.events] },
     );
   }
   if (cutoffs.evals !== null) {
@@ -325,6 +350,11 @@ function planForget(raw: Raw, store: StateStore, repoRoot: string): ForgetPlan {
     { table: 'usage_snapshots', where: 'jerry_inside(repo_root, ?)', params: [repoRoot] },
     { table: 'usage_jerry_share', where: 'jerry_inside(repo_root, ?)', params: [repoRoot] },
     { table: 'project_profiles', where: `repo_id ${IN_JSON}`, params: [repoIds] },
+    // Its project map: the files' facts first, then the scan.
+    { table: 'project_map_files', where: 'jerry_inside(repo_root, ?)', params: [repoRoot] },
+    { table: 'project_maps', where: 'jerry_inside(repo_root, ?)', params: [repoRoot] },
+    // Its flows, and the workspace flows that cite a file of it.
+    { table: 'project_flows', where: 'jerry_inside(repo_root, ?) OR (workspace_id IS NOT NULL AND jerry_mentions(cited_hashes_json, ?))', params: [repoRoot, repoRoot] },
     // Finished tasks of other repositories that also covered this one forget it.
     { table: 'plan_repositories', where: `repo_id ${IN_JSON}`, params: [repoIds] },
     { table: 'projects', where: 'jerry_inside(repo_root, ?)', params: [repoRoot] },

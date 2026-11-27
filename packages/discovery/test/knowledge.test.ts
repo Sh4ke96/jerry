@@ -68,6 +68,24 @@ describe('project instructions', () => {
     expect(entries.find((entry) => entry.kind === 'mcp-config')?.notes).toEqual(['declares MCP server(s): db, browser']);
     expect(isInstruction('src/CLAUDE.txt')).toBeNull();
   });
+
+  it('parses only the JSON configuration files as JSON: Markdown rules get no notes, a broken settings file does', () => {
+    const repo = files({
+      'CLAUDE.md': '# Project rules',
+      'AGENTS.md': 'Use the service layer.',
+      '.claude/rules/models.md': '---\npaths: app/Models/**\n---\n# Models',
+      '.cursor/rules/models.instructions.md': '# Models',
+      '.github/copilot-instructions.md': 'x',
+      '.claude/settings.local.json': '{ "permissions": ',
+      '.mcp.json': 'not json',
+    });
+    const notes = Object.fromEntries(inventoryInstructions(repo.list, repo.read).map((entry) => [entry.path, entry.notes]));
+    for (const markdown of ['CLAUDE.md', 'AGENTS.md', '.claude/rules/models.md', '.cursor/rules/models.instructions.md', '.github/copilot-instructions.md']) {
+      expect(notes[markdown], markdown).toEqual([]);
+    }
+    expect(notes['.claude/settings.local.json']).toEqual(['not valid JSON']);
+    expect(notes['.mcp.json']).toEqual(['not valid JSON']);
+  });
 });
 
 describe('prompt-injection findings', () => {

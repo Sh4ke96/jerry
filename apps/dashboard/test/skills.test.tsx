@@ -69,6 +69,7 @@ describe('Skills in the dashboard', () => {
       { role: 'jerry-risk-analyst', phase: 'analysis', model: 'claude-opus-5-5', effort: 'high', defaults: { model: 'claude-opus-5-5', effort: 'high' } },
       { role: 'jerry-quality-analyst', phase: 'analysis', model: 'claude-sonnet-5-5', effort: 'medium', defaults: { model: 'claude-sonnet-5-5', effort: 'medium' } },
       { role: 'jerry-correctness-reviewer', phase: 'review', model: 'claude-opus-5-5', effort: 'high', defaults: { model: 'claude-opus-5-5', effort: 'high' } },
+      { role: 'jerry-flow-analyst', phase: 'flows', model: 'claude-sonnet-5-5', effort: 'medium', defaults: { model: 'claude-sonnet-5-5', effort: 'medium' } },
       { role: 'jerry:commit-message', phase: 'skill', model: 'claude-sonnet-5-5', effort: 'low', defaults: { model: 'claude-sonnet-5-5', effort: 'low' } },
     ];
     list = {
@@ -134,7 +135,7 @@ describe('Skills in the dashboard', () => {
         list = { ...list, added: [updated] };
         return change('pdf', 'states-set', updated);
       }
-      if (url === '/api/v1/skills/jerry%3Aanalyze' || url === '/api/v1/skills/jerry%3Aplan' || url === '/api/v1/skills/jerry%3Acommit-message') {
+      if (url === '/api/v1/skills/jerry%3Aanalyze' || url === '/api/v1/skills/jerry%3Aplan' || url === '/api/v1/skills/jerry%3Acommit-message' || url === '/api/v1/skills/jerry%3Aflows') {
         const name = decodeURIComponent(url.slice('/api/v1/skills/'.length));
         return json({ skill: { kind: 'jerry', name, description: 'A JERRY skill.', dir: 'C:\\J\\plugin\\skills\\x' }, skillMd: '# x', files: [], scan: [], history: [], uses: [] } satisfies SkillDetail);
       }
@@ -422,6 +423,24 @@ describe('Skills in the dashboard', () => {
     agentProblems = ['JERRY\'s plugin is not installed at C:\\J; run "jerry install".'];
     await pickOption(wrapper.get('[data-agent-model="jerry-risk-analyst"] [data-agent-field="effort"]'), 'Low');
     expect(wrapper.get('[data-agent-models-message]').text()).toContain('jerry install');
+    wrapper.unmount();
+  });
+
+  it("picks the model and effort of the flow analyst on /jerry:flows's page", async () => {
+    const wrapper = await mountApp();
+    route.value = { section: 'skills', name: 'jerry:flows' };
+    await flushPromises();
+    const card = wrapper.get('[data-skill-page="jerry:flows"] [data-model-card="flows"]');
+    expect(card.text()).toContain('each read-only flow analyst this skill starts');
+    // Only the flow analyst: the analysts belong to /jerry:analyze.
+    expect(card.findAll('[data-agent-model]').map((row) => row.attributes('data-agent-model'))).toEqual(['jerry-flow-analyst']);
+    const row = card.get('[data-agent-model="jerry-flow-analyst"]');
+    expect(row.text()).toContain('Flow analyst');
+    expect(row.text()).toContain('jerry:jerry-flow-analyst');
+    expect(row.get('[data-agent-field="model"]').text()).toBe('Sonnet 5.5');
+    expect(row.get('[data-agent-field="effort"]').text()).toBe('Medium');
+    await pickOption(row.get('[data-agent-field="effort"]'), 'High');
+    expect(posts('/api/v1/agents/models').map((call) => call.body)).toEqual([{ agents: [{ role: 'jerry-flow-analyst', model: 'claude-sonnet-5-5', effort: 'high' }] }]);
     wrapper.unmount();
   });
 

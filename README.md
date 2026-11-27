@@ -128,6 +128,7 @@ Open the dashboard with `jerry ui`.
 | `/jerry:review` | 🔍 Runs the independent review with three reviewers, plans fixes, and re-reviews. |
 | `/jerry:commit-message` | ✍️ Proposes commit messages in your repository's style. You commit. |
 | `/jerry:artifact` | 🎨 Asks whether you want an Artifact for a finished task, and creates it only on yes. |
+| `/jerry:flows` | 🧭 Proposes business flows of a project, asks which to describe, and has up to three flow analysts write them as drafts on the project map (see 🗺️ Project map). |
 
 🔌 Claude talks to JERRY through the MCP server **`plugin:jerry:guardian`** (see `/mcp`). Its tools show up as
 "Plugin Jerry Guardian [get_state]", "[submit_plan]" and so on, and each answer starts with a one-line summary such as
@@ -249,6 +250,8 @@ Core writes its heartbeat to `run\core-alive.json` every minute and removes it o
 | `jerry repo scan [path]` | What JERRY detects: languages, commands, CI, API schemas, migrations. |
 | `jerry repo profile [path]` | The project profile JERRY keeps, with commands as they run on this machine. |
 | `jerry repo graph` | Links between your repositories (shared packages, API contracts). |
+| `jerry repo map [path] [--search <words>] [--through <name>] [--json]` | 🗺️ The project map of a project (see 🗺️ Project map below): a summary; `--search` lists matching items, `--through` prints every path through one item as text chains. |
+| `jerry workspace map <name> [--search <words>] [--through <name>] [--json]` | 🗺️ The joined map of a workspace's repositories, with the same options. |
 | `jerry repo include` / `exclude <path>`, `repo list` | Older names for `project add` / `remove` / `list`. |
 
 ### 📊 Evals
@@ -304,8 +307,8 @@ everything else stays until you prune it, which is fine: JERRY's data is usually
 - **Tasks:** tiles with filters (active, waiting for you, in review, finished, cancelled). A tile expands to the key
   facts and the decisions its state allows; a click opens the task's page with its plan, analysis, report, review,
   final report and history;
-- **Projects:** your projects as tiles, each with its own page (profile, tasks, links, data, review setting), and
-  other repositories you can add;
+- **Projects:** your projects as tiles, each with its own page (profile, tasks, project map, links, data, review
+  setting), and other repositories you can add;
 - **Timeline:** session events;
 - **Skills:** JERRY's skills and the ones you added: add, preview, switch off, update, remove; tabs filter the added
   skills by kind of change (a skill with no kind ticked shows under every kind);
@@ -333,6 +336,94 @@ the facts and the decisions in place.
 
 🎨 It uses the shadcn/ui look with the Geist font, in light, dark or your system's theme. It is reachable only from
 your machine and needs the one-time login link.
+
+---
+
+## 🗺️ Project map
+
+How a project is built, for people who do not read code: the parts of the system (admin, seller, shop customer,
+public, sign-in), the modules in each, every data model with its relations and database table, every API route
+with the controller action and the services and other classes behind it, the front-end pages and the functions
+that call the API, and every path through one item: *all paths through Order* runs from a shop page through the
+request, the API route, the controller action and the service to the Order model and its table.
+
+🧭 **What it shows.** Laravel (routes, controllers, models, relations, tables, services, jobs, observers…) and
+Next.js (pages, imported files, API request functions, endpoint lists). In a workspace the front-end requests are
+linked to the API routes they call, across the repositories. Every item and link says where it is written
+(`file:line`) and how sure the scanner is: **exact** (read as written), **inferred** (derived by a rule, such as a
+naming convention) or **uncertain** (a guess to check).
+
+🔒 **How it is built.** Statically and read-only: JERRY reads the source files, runs no project command, never reads
+`.env` files or configuration values and writes nothing into the repositories. It keeps structure only (names, paths,
+relations, file:line), never code or values, in its own database, and rescans only the files that changed (by size,
+time stamp and hash).
+
+🤔 **What it cannot know.** Runtime behaviour, who is allowed to do what, and routes, classes or calls that the code
+builds at runtime (an address put together from variables, a class chosen from configuration). That is why uncertain
+links are marked, and why everything the scanner saw but could not resolve is listed with its file, line and reason
+instead of being dropped; front-end requests that match no API route, and routes no front end calls, have their own
+list.
+
+🖥️ **In the dashboard.** A **Project map** card on a project's page and on a workspace's page shows the counts and
+when the map was scanned; **Open the map** leads to its levels: the parts of the system, one part's modules (routes
+by address, classes by role, models, pages, request functions), one item (what it is, where, how sure, its links in
+plain words) and **Show all paths through this**, as readable chains and as a diagram with columns from pages to
+tables. Search, a filter by part, a legend, a table view of the same items, and full keyboard use (Enter opens,
+Escape goes up a level, arrow keys move through the diagram). Where you are is in the address, so Back works and a
+link shows the same place. Labels follow the language setting (Polish or English). **Rescan** starts a new scan;
+out-of-date, incomplete and truncated maps are marked.
+
+🤖 **For Claude.** The read-only `get_project_map` tool answers one scoped question (a search, one item with its
+neighbours, or every path through an item), capped in size and marked as data from the repository.
+
+⌨️ **In a terminal.** `jerry repo map` and `jerry workspace map <name>` print the summary; `--search <words>` lists
+matching items, `--through <name>` prints every path through one item as text chains, and `--json` gives the answer
+as JSON.
+
+### 🧭 Business flows
+
+The map shows how a project is built; a business flow tells how something in it works: *placing an order and
+paying*, *refunds*, *delivery*, *managing the menu*. A flow is Claude's account, in plain language (Polish or English,
+your language setting): a title, a short summary, who takes part (customer, admin, seller, the system, an external
+service) and a flowchart: up to 20 blocks joined by up to 30 arrows. A flow has one **start**, the screens and
+forms a person sees or fills in (**input**), what the system or a person does (**action**), the places where it
+branches (**decision**, a question with labelled arrows such as *Tak* / *Nie*) and one or more **ends**. Arrows may
+lead back, so loops are drawn as they are: *wrong password* goes back to the login page. Each block says who acts
+and what happens, without class or file names; every block other than the start and the ends rests on items of the
+map and on the lines Claude read (`file:line`) as evidence, and a decision cites the line where its condition is
+checked. Failure paths and branches are part of the chart; every flow also lists what it still does not cover
+(other roles, rare paths).
+
+▶️ **How to start it.** Run `/jerry:flows` in Claude Code. Claude proposes up to eight flows from the map, marks
+the ones that already exist and asks which to describe; for each one you pick, a read-only flow analyst reads the
+code and submits the flow to JERRY, at most three at a time. Nothing runs automatically: no flow is written unless
+you ask.
+
+✔️ **What JERRY checks.** Before it stores a flow: every item it names exists in the current map, every evidence
+line is in range in a file the map tracks, and the chart is well formed: exactly one start and at least one end,
+every block reachable from the start and able to reach an end, only decisions branch, and every arrow out of a
+decision has its own label. An arrow between two blocks that rest on map items is joined by a link on the map
+(directly or through one item) or explains why the flow
+continues there (a queued job, a webhook, a return to an earlier screen). The text of blocks and arrows keeps to its
+length limits, and nothing in it looks like an instruction to Claude or like a secret. What JERRY cannot check is
+whether the story is true or complete: read it with the evidence next to it.
+
+🏷️ **States.** A new flow is a **draft**. It becomes **accepted** when you accept it, bound to the exact text you
+saw. When a cited file changes or a cited item disappears from the map, the flow is marked as **out of date** with the
+files and items that changed; it is not rewritten on its own, and `/jerry:flows` redoes it only when you ask. Flows
+written before flowcharts (an ordered list of steps) keep their text and their acceptance and are read as a straight
+chain of blocks. An accepted flow is never replaced: to redo it under the same title, delete the old one first (or
+give the new one another title).
+
+🔐 **Only you accept or delete.** In the dashboard, on the project's map under **Flows**, each flow has its own page
+with its story in words, the flowchart drawn top to bottom in the dashboard's own style, light and dark (rounded
+start and end, slanted input blocks, rectangles for actions, diamonds for decisions, labelled arrows, dashed arrows
+for loops back), the items and lines each block rests on, and **Accept** and **Delete**. Claude and its agents
+cannot accept or delete a flow.
+
+🤖 **For Claude.** `get_project_map` returns the flows of the items it answers about, or the flows you ask for:
+accepted ones with their blocks and arrows, drafts only as a title and counts without their text, always labelled as Claude's account and as data. The flow
+analyst runs on Sonnet 5.5 (medium) by default; change its model on the `/jerry:flows` skill page in the dashboard.
 
 ---
 

@@ -356,6 +356,28 @@ describe('what JERRY stores, and deleting old data', () => {
     const forgotten = await finishedTask(core, home, notAdded, 'forgotten-session');
     const open = (await api(core, 'POST', '/api/v1/tasks', { repoPath: notAdded, title: 'Still open', scope: ['src/**'] })).body as { taskId: string };
     await api(core, 'GET', `/api/v1/repositories/profile?path=${encodeURIComponent(notAdded)}`);
+    // Its project map: a scan (or its recorded error) leaves rows that name the repository.
+    expect((await api(core, 'GET', `/api/v1/map?repo=${encodeURIComponent(notAdded)}&wait=60000`)).status).toBe(200);
+    const mapRows = openDatabase(home);
+    try {
+      expect(mapRows.prepare('SELECT repo_root FROM project_maps').all()).toEqual([{ repo_root: notAdded }]);
+    } finally {
+      mapRows.close();
+    }
+    // Its business flows: one of the repository, one of a workspace that cites a file of it, and one
+    // of the other repository that stays. Written directly: these fixtures have no map nodes to cite.
+    const flowRows = new DatabaseSync(jerryPaths(home).databaseFile);
+    try {
+      const insert = flowRows.prepare(
+        "INSERT INTO project_flows (repo_root, workspace_id, title, summary, language, actors_json, steps_json, cited_hashes_json, content_hash, author_role, created_at) VALUES (?, ?, ?, 'How it works.', 'en', '[]', '[]', ?, ?, 'main-session', '2026-11-27T10:00:00.000Z')",
+      );
+      const hash = `sha256:${'c'.repeat(64)}`;
+      insert.run(notAdded, null, 'Its own flow', JSON.stringify({ [notAdded]: { 'src/app.ts': 'd'.repeat(64) } }), hash);
+      insert.run(null, 99, 'A workspace flow citing it', JSON.stringify({ [notAdded]: { 'src/app.ts': 'd'.repeat(64) }, [added]: { 'src/app.ts': 'e'.repeat(64) } }), hash);
+      insert.run(added, null, 'A flow of the other repository', JSON.stringify({ [added]: { 'src/app.ts': 'e'.repeat(64) } }), hash);
+    } finally {
+      flowRows.close();
+    }
 
     const blocked = (await api(core, 'POST', '/api/v1/data/forget/preview', { path: notAdded })).body as ForgetPreview;
     expect(blocked).toMatchObject({ repoRoot: notAdded, project: true, openTasks: [open.taskId] });
@@ -369,7 +391,7 @@ describe('what JERRY stores, and deleting old data', () => {
     expect(preview).toMatchObject({ repoRoot: notAdded, project: true, tasks: [forgotten, open.taskId], openTasks: [] });
     const result = (await api(core, 'POST', '/api/v1/data/forget', { path: notAdded })).body as ForgetResult;
     expect(result.rows).toEqual(preview.rows);
-    expect(result.rows).toMatchObject({ tasks: 2, projects: 1, repositories: 1, sessions: 1 });
+    expect(result.rows).toMatchObject({ tasks: 2, projects: 1, repositories: 1, sessions: 1, project_maps: 1, project_flows: 2 });
     expect(fs.existsSync(result.backupFile)).toBe(true);
 
     // No row of any table names the repository or its tasks.
@@ -378,6 +400,12 @@ describe('what JERRY stores, and deleting old data', () => {
     // The other repository is untouched; the forgotten one is no longer a project.
     expect(((await api(core, 'GET', '/api/v1/tasks')).body as Array<{ taskId: string }>).map((task) => task.taskId)).toEqual([kept]);
     expect(rowsWithTask(home, kept).length).toBeGreaterThan(3);
+    const flowsLeft = openDatabase(home);
+    try {
+      expect(flowsLeft.prepare('SELECT title FROM project_flows').all()).toEqual([{ title: 'A flow of the other repository' }]);
+    } finally {
+      flowsLeft.close();
+    }
     expect(readProjectsFile(home)).toEqual([added]);
     expect(runBridge('pre-tool-use', write(notAdded, 'after-forget'), env(home))).toMatchObject({ exitCode: 0, stdout: '' });
     expect(await events(core, '&sessionId=after-forget')).toEqual([]);

@@ -89,6 +89,8 @@ import {
   reviewModeSchema,
   type Settings,
   type SettingsUpdateRequest,
+  type MapFileRecord,
+  type MapScanResult,
 } from '@jerry/contracts';
 import { backupDatabase, openJerryDatabase, type JerryDatabase, type JerrySchema } from '@jerry/database';
 import { absolutePath, comparablePath, computePlanHash, computeReportHash, currentPlanDecision, decisionFor, isComparableInside, matchesAnyGlob, relativeInside, reviewersFor, taskRepositories, type TaskRepository } from '@jerry/policy-engine';
@@ -106,6 +108,34 @@ const SNAPSHOT_SESSIONS = 200;
 /** A session's entrypoint is a short name (cli, claude-vscode, â€¦); anything longer is cut. */
 const MAX_ENTRYPOINT_LENGTH = 100;
 const NEXT_TASK_NUMBER = 'next_task_number';
+/** Map file rows inserted per statement (7 variables each, well under SQLite's limit). */
+const MAP_INSERT_CHUNK = 500;
+/** A map scan's error as stored (the contract serves up to 1000 characters). */
+const MAP_ERROR_LENGTH = 1000;
+/** Edits a subagent made (not denied) since a time: what makes it no longer independent. */
+const AGENT_EDITS_SINCE = "SELECT COUNT(*) AS edits FROM hook_events WHERE agent_id = ? AND event_type = 'PreToolUse' AND tool_name IN ('Write', 'Edit', 'MultiEdit', 'NotebookEdit') AND (verdict IS NULL OR verdict != 'DENY') AND occurred_at >= ?";
+
+/** A repository's latest map scan as stored (project_maps and project_map_files). */
+export interface StoredMap {
+  repoRoot: string;
+  format: number;
+  /** Null when no scan has finished yet (only an error is recorded). */
+  scannedAt: string | null;
+  durationMs: number | null;
+  complete: boolean;
+  truncated: boolean;
+  extractors: string[];
+  files: number;
+  /** Files the scan read again (the others came from the previous scan's records). */
+  filesRead: number;
+  unreadable: string[];
+  directoryStamps: Record<string, string>;
+  /** The budgets that stopped the scan, in words; empty when it was complete. */
+  limits: string[];
+  error: string | null;
+  /** facts is null when the records were read without them. */
+  records: MapFileRecord[];
+}
 const REVIEW_MODE_SETTING = 'review_mode';
 const QA_LANGUAGE_SETTING = 'qa_language';
 const USAGE_SHOW_BAR_SETTING = 'usage_show_bar';
@@ -1280,6 +1310,19 @@ export class StateStore {
     return row?.agent_type ?? null;
   }
 
+  /**
+   * Edits (Write, Edit, MultiEdit, NotebookEdit not denied) a subagent made since its run began; null
+   * when JERRY saw no start of the run.
+   */
+  agentEditsSinceStart(agentId: string): number | null {
+    const run = this.database.raw.prepare('SELECT started_at FROM agent_runs WHERE agent_id = ?').get(agentId) as { started_at: string } | undefined;
+    if (run === undefined) return null;
+    const row = this.database.raw
+      .prepare(AGENT_EDITS_SINCE)
+      .get(agentId, run.started_at) as { edits: number } | undefined;
+    return Number(row?.edits ?? 0);
+  }
+
   private isAgentActive(agentId: string, now: Date = new Date()): boolean {
     const row = this.database.raw.prepare('SELECT started_at, stopped_at FROM agent_runs WHERE agent_id = ?').get(agentId) as { started_at: string; stopped_at: string | null } | undefined;
     return row !== undefined && row.stopped_at === null && now.getTime() - Date.parse(row.started_at) <= SUBAGENT_TIMEOUT_MS;
@@ -1629,7 +1672,7 @@ export class StateStore {
   private independenceOf(task: Task, agentId: string | null): { independent: boolean; note: string } {
     if (agentId === null) return { independent: false, note: 'submitted from the main session, which implemented the task; not a separate reviewer subagent' };
     const row = this.database.raw
-      .prepare("SELECT COUNT(*) AS edits FROM hook_events WHERE agent_id = ? AND event_type = 'PreToolUse' AND tool_name IN ('Write', 'Edit', 'MultiEdit', 'NotebookEdit') AND (verdict IS NULL OR verdict != 'DENY') AND occurred_at >= ?")
+      .prepare(AGENT_EDITS_SINCE)
       .get(agentId, task.createdAt) as { edits: number } | undefined;
     const edits = Number(row?.edits ?? 0);
     return edits === 0 ? { independent: true, note: `subagent ${agentId} edited nothing of the task` } : { independent: false, note: `subagent ${agentId} also made ${edits} edit(s) during the task` };
@@ -2335,6 +2378,85 @@ export class StateStore {
         .onConflict((conflict) => conflict.column('repo_id').doUpdateSet({ profile_json: JSON.stringify(profile), fingerprints_json: JSON.stringify(fingerprints), scanned_at: profile.scannedAt, updated_at: at }))
         .execute();
     });
+  }
+
+  /**
+   * The latest map scan of a repository: how it went and its per-file records (with the extractors'
+   * facts only when asked; the staleness check needs stamps alone). Null when it was never scanned.
+   */
+  async storedMap(repoRoot: string, withFacts: boolean): Promise<StoredMap | null> {
+    const { db } = this.database;
+    const row = await db.selectFrom('project_maps').selectAll().where('repo_root', '=', repoRoot).executeTakeFirst();
+    if (row === undefined) return null;
+    const files = withFacts
+      ? await db.selectFrom('project_map_files').selectAll().where('repo_root', '=', repoRoot).orderBy('path').execute()
+      : (await db.selectFrom('project_map_files').select(['path', 'stamp', 'sha256', 'extractor', 'extractor_version']).where('repo_root', '=', repoRoot).orderBy('path').execute()).map((file) => ({ ...file, facts_json: 'null' }));
+    return {
+      repoRoot: row.repo_root,
+      format: row.format,
+      scannedAt: row.scanned_at,
+      durationMs: row.duration_ms,
+      complete: row.complete === 1,
+      truncated: row.truncated === 1,
+      extractors: JSON.parse(row.extractors_json) as string[],
+      files: row.files,
+      filesRead: row.files_read,
+      unreadable: JSON.parse(row.unreadable_json) as string[],
+      directoryStamps: JSON.parse(row.directory_stamps_json) as Record<string, string>,
+      limits: JSON.parse(row.limits_json) as string[],
+      error: row.error,
+      records: files.map((file) => ({ path: file.path, stamp: file.stamp, sha256: file.sha256, extractor: file.extractor, extractorVersion: file.extractor_version, facts: JSON.parse(file.facts_json) as unknown })),
+    };
+  }
+
+  /** Replaces a repository's map with a finished scan (its files and how it went), in one transaction. */
+  async saveMapScan(scan: MapScanResult & { directoryStamps?: Record<string, string>; limits?: string[] }, format: number, scannedAt: string): Promise<void> {
+    const repoRoot = scan.repoRoot;
+    const values = {
+      format,
+      scanned_at: scannedAt,
+      duration_ms: Math.max(0, Math.round(scan.durationMs)),
+      complete: scan.complete ? 1 : 0,
+      truncated: scan.truncated ? 1 : 0,
+      extractors_json: JSON.stringify(scan.extractors),
+      files: scan.files,
+      files_read: scan.read,
+      unreadable_json: JSON.stringify(scan.unreadable),
+      directory_stamps_json: JSON.stringify(scan.directoryStamps ?? {}),
+      limits_json: JSON.stringify(scan.limits ?? []),
+      error: null,
+    };
+    await this.database.db.transaction().execute(async (trx) => {
+      await trx.deleteFrom('project_map_files').where('repo_root', '=', repoRoot).execute();
+      // In chunks: SQLite limits the variables of one statement.
+      for (let start = 0; start < scan.records.length; start += MAP_INSERT_CHUNK) {
+        const chunk = scan.records.slice(start, start + MAP_INSERT_CHUNK).map((record) => ({
+          repo_root: repoRoot,
+          path: record.path,
+          stamp: record.stamp,
+          sha256: record.sha256,
+          extractor: record.extractor,
+          extractor_version: record.extractorVersion,
+          facts_json: JSON.stringify(record.facts ?? null),
+        }));
+        await trx.insertInto('project_map_files').values(chunk).execute();
+      }
+      await trx
+        .insertInto('project_maps')
+        .values({ repo_root: repoRoot, ...values })
+        .onConflict((conflict) => conflict.column('repo_root').doUpdateSet(values))
+        .execute();
+    });
+  }
+
+  /** A failed map scan: the error is recorded, the previous files and scan stay as they were. */
+  async recordMapError(repoRoot: string, format: number, error: string): Promise<void> {
+    const message = error.slice(0, MAP_ERROR_LENGTH);
+    await this.database.db
+      .insertInto('project_maps')
+      .values({ repo_root: repoRoot, format, scanned_at: null, duration_ms: null, error: message })
+      .onConflict((conflict) => conflict.column('repo_root').doUpdateSet({ error: message }))
+      .execute();
   }
 
   /** Repositories JERRY knows: from tasks, sessions, exclusions and profiles. */

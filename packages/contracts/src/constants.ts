@@ -126,6 +126,42 @@ export const HUMAN_TEXT_LIMITS = {
   cardPlainFix: 300,
 } as const;
 
+/** Who takes part in a business flow on the project map. */
+export const FLOW_ACTOR_KINDS = ['customer', 'admin', 'seller', 'system', 'external'] as const;
+export type FlowActorKind = (typeof FLOW_ACTOR_KINDS)[number];
+
+/**
+ * The kinds of blocks of a business flow's flowchart: where it starts, what a person enters or sees
+ * (input or screen), what happens (action), where it branches (decision), and where it ends.
+ */
+export const FLOW_BLOCK_KINDS = ['start', 'input', 'action', 'decision', 'end'] as const;
+export type FlowBlockKind = (typeof FLOW_BLOCK_KINDS)[number];
+
+/** Limits of a business flow: short enough to read, cheap to write, and small in Claude's context. */
+export const FLOW_LIMITS = {
+  title: 100,
+  summary: 600,
+  /** Blocks of a flowchart, start and end included. */
+  blocks: 20,
+  /** Arrows between blocks, loop-backs included. */
+  arrows: 30,
+  blockText: 300,
+  nodesPerBlock: 6,
+  evidencePerBlock: 6,
+  /** An arrow's label ("Tak", "Nie", "karta odrzucona"). */
+  arrowLabel: 40,
+  /** Why an arrow continues where no map edge leads. */
+  arrowReason: 200,
+  /** Steps of a flow stored before flowcharts (format 1); read only, converted to blocks. */
+  legacySteps: 12,
+  actors: 6,
+  actorName: 60,
+  notCovered: 6,
+  notCoveredText: 200,
+  /** Unaccepted drafts kept per repository or workspace; a new draft beyond it is refused. */
+  draftsPerScope: 30,
+} as const;
+
 type SeverityCode = 'P1' | 'P2' | 'P3' | 'P4';
 
 /**

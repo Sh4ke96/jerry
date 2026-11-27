@@ -22,6 +22,7 @@ import { describeError, log, logError } from './core-log.js';
 import { drainSpool, importLegacyGateLog } from './events.js';
 import { StateStore } from './state-store.js';
 import { QualityScheduler } from './quality-scheduler.js';
+import { DEFAULT_MAP_SCAN_TIMEOUT_MS, MapService } from './map-service.js';
 import { drainUsageSpool, UsageStore } from './usage-store.js';
 
 const SPOOL_DRAIN_INTERVAL_MS = 15_000;
@@ -35,6 +36,15 @@ function shutdownReason(request: CoreShutdownRequest): string {
   const by = request.requestedBy === undefined ? ' (requester not given)' : ` by ${request.requestedBy}`;
   const why = request.reason === undefined || request.reason === '' ? '' : `: ${request.reason}`;
   return `shutdown requested via API${by}${why}`;
+}
+
+/** The map scan's time limit: 120 s unless JERRY_MAP_SCAN_TIMEOUT_MS says otherwise (tests shorten it). */
+function resolveMapScanTimeoutMs(): number {
+  const raw = process.env['JERRY_MAP_SCAN_TIMEOUT_MS'];
+  if (raw === undefined || raw.trim() === '') return DEFAULT_MAP_SCAN_TIMEOUT_MS;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 100 || value > 3_600_000) throw new Error(`JERRY_MAP_SCAN_TIMEOUT_MS must be an integer between 100 and 3600000, got "${raw}"`);
+  return value;
 }
 
 /** Events and sessions are kept 90 days unless JERRY_RETENTION_DAYS says otherwise. */
@@ -88,9 +98,12 @@ async function main(): Promise<void> {
   const quality = new QualityScheduler({ store, git: store.gitReader, ...(Number.isInteger(debounce) && debounce >= 0 && debounce <= 60_000 ? { debounceMs: debounce } : {}) });
   const retentionDays = resolveRetentionDays();
   const usage = new UsageStore(store, startedAt);
+  // One map service for the life of Core: its scans run in worker threads, one per repository at a time.
+  const maps = new MapService({ store, timeoutMs: resolveMapScanTimeoutMs() });
   const createApp = (): FastifyInstance =>
     buildCoreApp({
       quality,
+      maps,
       retentionDays,
       usage,
       // Claude Code's telemetry goes to the configured port; with any free port (0), to the one bound.

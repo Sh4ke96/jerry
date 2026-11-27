@@ -5,6 +5,7 @@ import { api } from '../api';
 import { Emoji } from '../components/Emoji';
 import { Fact, Facts } from '../components/Facts';
 import { useForget } from '../components/ForgetRepository';
+import { MapCard } from '../components/map/MapCard';
 import { ADDED_BY, reviewModeText, useProjectActions } from '../components/ProjectsCard';
 import { RepositoryProfileFacts } from '../components/RepositoryProfile';
 import { Segmented } from '../components/Segmented';
@@ -304,6 +305,7 @@ export const ProjectPage = defineComponent({
           {reviewCard()}
           {tasksCard()}
           {profileCard()}
+          {project.value !== undefined && <MapCard key={root.value} scope={{ kind: 'repo', root: root.value }} />}
           {linksCard()}
           {dataCard()}
           {actions.dialogs()}

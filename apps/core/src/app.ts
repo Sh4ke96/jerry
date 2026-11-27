@@ -73,6 +73,15 @@ import {
   reportSubmitRequestSchema,
   repositoryScanRequestSchema,
   analysisReportRequestSchema,
+  mapQuerySchema,
+  mapScanRequestSchema,
+  callOriginSchema,
+  flowAcceptRequestSchema,
+  flowSubmissionSchema,
+  type FlowList,
+  type FlowRecord,
+  type MapAnswer,
+  type MapResponse,
   type ApprovalRecord,
   type CoreState,
   type RepositorySummary,
@@ -94,7 +103,7 @@ import { EMOJI, SEVERITY_EMOJI, decorate } from '@jerry/contracts/emoji';
 import { absolutePath, analystsFor, approvedPlansForRepo, comparablePath, evaluateGate, gradePlan, isComparableInside, protectedReadRoots, relativeInside, taskTouchesRepo } from '@jerry/policy-engine';
 import { isTerminal, WORK_STATES } from '@jerry/workflow';
 import { buildEventEnvelope } from '@jerry/trace-engine';
-import type { z } from 'zod';
+import { z } from 'zod';
 import { applyAgentModels, disableUsageCollection, enableUsageCollection, jerryPaths, readTelemetryConfig, resolveClaudeConfigDir, resolveCorePort, TELEMETRY_KEY_HEADER, TELEMETRY_METRICS_PATH, usageCollectionStatus, writeTelemetryLast, type UsageCollectionChange } from '@jerry/platform';
 import {
   accessDeniedMessage,
@@ -121,6 +130,8 @@ import { buildHistory } from './history.js';
 import { buildReportDraft } from './report-draft.js';
 import { DecisionWaits } from './decision-wait.js';
 import { ProfileService } from './profiles.js';
+import { MapService, type MapTarget } from './map-service.js';
+import { DEFAULT_FLOW_SUBMIT_WAIT_MS, FlowError, flowNumber, FlowService, type FlowTarget } from './flow-service.js';
 import { QualityScheduler } from './quality-scheduler.js';
 import { EvalStore } from './eval-store.js';
 import { buildFinalReport } from './final-report.js';
@@ -140,6 +151,14 @@ import { DASHBOARD_SECURITY_HEADERS, dashboardPlaceholderPage, HTML_SECURITY_HEA
 
 const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_EVENTS_PAGE = 500;
+/** The longest a map read waits for a running scan (?wait=). */
+const MAX_MAP_WAIT_MS = 120_000;
+/** A map question waits this long for a first scan by default (Claude's call stays inside its turn). */
+const DEFAULT_MAP_QUERY_WAIT_MS = 60_000;
+/** POST /api/v1/flows: the flow analyst's submission, with the call's origin (who wrote it). */
+const flowSubmitRequestSchema = z.object({ flow: flowSubmissionSchema, origin: callOriginSchema.optional() });
+/** POST /api/v1/flows/:id/delete: the flow ID typed as confirmation when the dashboard asks for one. */
+const flowDeleteRequestSchema = z.object({ confirmFlowId: z.string().optional() }).nullish();
 
 /**
  * agent: the agent token from run/core.json (hooks, MCP server, status line). user: the user's token
@@ -231,6 +250,10 @@ export interface CoreAppOptions {
   skillsGitHub?: GitHubFetchOptions;
   /** Runs "jerry eval run" for the dashboard (tests pass one with a fake CLI). */
   evalRunner?: EvalRunner;
+  /** Project maps; tests may pass one with a fake scanner. */
+  maps?: MapService;
+  /** The map scan's time limit (default 120 s); past it the worker is stopped. */
+  mapScanTimeoutMs?: number;
 }
 
 export const DEFAULT_RETENTION_DAYS = 90;
@@ -354,6 +377,7 @@ export function buildCoreApp(options: CoreAppOptions): FastifyInstance {
     protectedReadRoots(options.jerryHome),
   );
   const profiles = options.profiles ?? new ProfileService(store);
+  const maps = options.maps ?? new MapService({ store, ...(options.mapScanTimeoutMs === undefined ? {} : { timeoutMs: options.mapScanTimeoutMs }) });
   // Read once: a running Core serves the dashboard of its own version, even after a new build or install.
   const dashboard = loadDashboard(options.dashboardDir);
   const quality = options.quality ?? new QualityScheduler({ store, git: store.gitReader });
@@ -413,6 +437,8 @@ export function buildCoreApp(options: CoreAppOptions): FastifyInstance {
   app.setErrorHandler((error, _request, reply) => {
     if (error instanceof HttpError) return reply.code(error.statusCode).send({ error: error.message, details: error.details });
     if (error instanceof StateError) return reply.code(error.statusCode).send({ error: error.message });
+    // A refused flow names every problem.
+    if (error instanceof FlowError) return reply.code(error.statusCode).send({ error: error.message, ...(error.problems.length === 0 ? {} : { details: { problems: error.problems } }) });
     // A skill preview that names the skill folders to pick from.
     if (error instanceof SkillError) return reply.code(error.statusCode).send({ error: error.message, ...(error.details === undefined ? {} : { details: error.details }) });
     // A gzip body that does not unpack (zlib errors: Z_DATA_ERROR, Z_BUF_ERROR, …).
@@ -859,7 +885,7 @@ export function buildCoreApp(options: CoreAppOptions): FastifyInstance {
   const installedPluginDir = path.join(jerryPaths(options.jerryHome).marketplaceDir, 'plugins', 'jerry');
   const agentModelsResponse = (choices: ReadonlyMap<string, AgentModelChoice>, problems: string[]): AgentModelsResponse => ({
     agents: [
-      ...MODEL_CHOICE_ROLES.map((role) => ({ role: role.id, phase: role.phase as 'analysis' | 'review', ...(choices.get(role.id) ?? role.defaults), defaults: role.defaults })),
+      ...MODEL_CHOICE_ROLES.map((role) => ({ role: role.id, phase: role.phase as 'analysis' | 'review' | 'flows', ...(choices.get(role.id) ?? role.defaults), defaults: role.defaults })),
       ...SKILL_MODEL_ROLES.map((role) => ({ role: role.id, phase: 'skill' as const, ...(choices.get(role.id) ?? role.defaults), defaults: role.defaults })),
     ],
     problems,
@@ -960,6 +986,146 @@ export function buildCoreApp(options: CoreAppOptions): FastifyInstance {
     const body = parse(workspaceDeleteRequestSchema, request.body ?? {});
     confirmName(request, body.confirmation, workspaces.get(id).name);
     return workspaces.delete(id);
+  });
+
+  // --- Project maps: the structure graph of a project, or of a workspace's projects ------------------
+  // Reads are open to the agent token (get_project_map), the CLI and the dashboard; a rescan is the
+  // user's (the dashboard's Rescan, CSRF and Origin checked), never the agent's. Only projects have
+  // maps; scans start on demand (a first read, a Rescan, or a read that finds the map stale), never at
+  // Core or session start. The map is never part of GET /repositories or the profile.
+  const mapTarget = (repo: string | undefined, workspace: string | undefined): FlowTarget => {
+    if (workspace !== undefined) return workspaceMapTarget(workspace);
+    if (repo === undefined) throw new HttpError(400, 'repo (a path inside a project) or workspace is required');
+    const repoRoot = findGitRoot(realPathOfNearestExisting(repo));
+    if (repoRoot === null) throw new HttpError(400, `${repo} is not inside a Git repository`);
+    requireProject(store, repoRoot);
+    return { kind: 'repository', repoRoot };
+  };
+  // A workspace by its name (any case), or by its id; its map joins only its repositories that are projects.
+  const workspaceMapTarget = (name: string): Extract<FlowTarget, { kind: 'workspace' }> => {
+    const all = workspaces.list();
+    const wanted = name.trim().toLowerCase();
+    const found = all.find((candidate) => candidate.name.trim().toLowerCase() === wanted) ?? (/^\d+$/.test(wanted) ? all.find((candidate) => candidate.id === Number(wanted)) : undefined);
+    if (found === undefined) throw new HttpError(404, `There is no workspace ${name}.`);
+    return { kind: 'workspace', id: found.id, name: found.name, repoRoots: found.repos.map((repo) => repo.repoRoot).filter((repoRoot) => store.isMonitored(repoRoot)) };
+  };
+  // Business flows are verified against these maps; a stored workspace flow finds its workspace by id.
+  const flows = new FlowService({
+    store,
+    maps,
+    workspaceById: (id) => {
+      const found = workspaces.list().find((candidate) => candidate.id === id);
+      return found === undefined ? null : { id: found.id, name: found.name, repoRoots: found.repos.map((repo) => repo.repoRoot).filter((repoRoot) => store.isMonitored(repoRoot)) };
+    },
+  });
+  const noProjects = (target: MapTarget): MapResponse | null =>
+    target.kind === 'workspace' && target.repoRoots.length === 0 ? { map: null, scanning: false, error: `The workspace ${target.name} has no repositories that are JERRY projects.` } : null;
+  /** ?wait=<ms>: how long a read waits for a running scan (bounded). */
+  const waitOf = (query: Record<string, unknown>, fallback: number): number => {
+    const value = Number(typeof query['wait'] === 'string' && query['wait'] !== '' ? query['wait'] : fallback);
+    return Number.isFinite(value) ? Math.min(Math.max(0, Math.round(value)), MAX_MAP_WAIT_MS) : fallback;
+  };
+  const refreshOf = (query: Record<string, unknown>): 'cached' | 'auto' => (query['refresh'] === 'cached' ? 'cached' : 'auto');
+  const queryText = (query: Record<string, unknown>, key: string): string | undefined => (typeof query[key] === 'string' && query[key] !== '' ? (query[key] as string) : undefined);
+  /** ?summary=1: the same shape with the lists left empty (the dashboard's map card needs the summary's counts only). */
+  const shaped = (query: Record<string, unknown>, response: MapResponse): MapResponse =>
+    (query['summary'] === '1' || query['summary'] === 'true') && response.map !== null ? { ...response, map: { ...response.map, nodes: [], edges: [], unresolved: [], unlinked: { requests: [], routes: [] } } } : response;
+
+  /** The map of the project containing a path: the stored map at once, a scan when there is none or it is stale. */
+  app.get('/api/v1/map', { config: READ }, async (request): Promise<MapResponse> => {
+    const query = request.query as Record<string, unknown>;
+    const target = mapTarget(queryText(query, 'repo'), undefined);
+    return shaped(query, await maps.read(target, refreshOf(query), waitOf(query, 0)));
+  });
+
+  /** The joined map of a workspace's projects, linked across them (front-end requests to API routes). */
+  app.get('/api/v1/workspaces/:name/map', { config: READ }, async (request): Promise<MapResponse> => {
+    const query = request.query as Record<string, unknown>;
+    const target = workspaceMapTarget((request.params as { name: string }).name);
+    return noProjects(target) ?? shaped(query, await maps.read(target, refreshOf(query), waitOf(query, 0)));
+  });
+
+  /** One scoped question to a map (get_project_map, "jerry repo map --search"); waits for a first scan. */
+  app.get('/api/v1/map/query', { config: READ }, async (request): Promise<MapAnswer> => {
+    const raw = request.query as Record<string, unknown>;
+    const number = (key: string): number | undefined => (queryText(raw, key) === undefined ? undefined : Number(raw[key]));
+    const query = parse(mapQuerySchema, {
+      repo: queryText(raw, 'repo'),
+      workspace: queryText(raw, 'workspace'),
+      search: queryText(raw, 'search'),
+      node: queryText(raw, 'node'),
+      through: queryText(raw, 'through'),
+      context: queryText(raw, 'context'),
+      kind: queryText(raw, 'kind'),
+      flow: queryText(raw, 'flow'),
+      flows: raw['flows'] === 'true' || raw['flows'] === '1' ? true : undefined,
+      depth: number('depth'),
+      limit: number('limit'),
+    });
+    const target = mapTarget(query.repo, query.workspace);
+    const empty = noProjects(target);
+    if (empty !== null) throw new HttpError(409, empty.error!);
+    // The flows asked for, or the flows through the answer's nodes: Core's side, from the stored flows.
+    return flows.forAnswer(target, query, await maps.query(target, query, waitOf(raw, DEFAULT_MAP_QUERY_WAIT_MS)));
+  });
+
+  /** The user's Rescan of a project or a workspace's projects: answers at once, the scan runs on. */
+  app.post('/api/v1/map/scan', { config: USER_DECISION }, async (request): Promise<MapResponse> => {
+    const body = parse(mapScanRequestSchema, request.body);
+    const target = mapTarget(body.repo, body.workspace);
+    return noProjects(target) ?? maps.read(target, 'force', 0);
+  });
+
+  // --- Business flows: layer 2 of the map ------------------------------------------------------------
+  // The flow analyst submits (the agent token may: it is how the analyst's work reaches JERRY, and a
+  // flow is saved as a draft only); anyone may read; only the user accepts or deletes (user token or
+  // the dashboard with CSRF and Origin), never the agent token. There is no CLI command for either.
+  const flowParam = (request: { params: unknown }): number => {
+    const number = flowNumber((request.params as { id: string }).id);
+    if (number === null) throw new HttpError(400, 'A flow id looks like FLW-12');
+    return number;
+  };
+
+  /** A flow analyst's flow: verified against the scope's current map and saved as a draft. */
+  app.post('/api/v1/flows', { config: AGENT }, async (request, reply): Promise<FlowRecord> => {
+    const body = parse(flowSubmitRequestSchema, request.body);
+    const { scope } = body.flow;
+    const target = scope.kind === 'repository' ? mapTarget(scope.repo, undefined) : mapTarget(undefined, scope.workspace);
+    const empty = noProjects(target);
+    if (empty !== null) throw new HttpError(409, empty.error!);
+    const wait = waitOf(request.query as Record<string, unknown>, DEFAULT_FLOW_SUBMIT_WAIT_MS);
+    return reply.code(201).send(await flows.submit(target, body.flow, body.origin, wait, new Date()));
+  });
+
+  /** The flows of a project or a workspace, with freshness computed now. */
+  app.get('/api/v1/flows', { config: READ }, async (request): Promise<FlowList> => {
+    const query = request.query as Record<string, unknown>;
+    return flows.list(mapTarget(queryText(query, 'repo'), queryText(query, 'workspace')), waitOf(query, 0));
+  });
+
+  /** One flow; with ?repo= or ?workspace= only when it belongs to that scope (404 otherwise). */
+  app.get('/api/v1/flows/:id', { config: READ }, async (request): Promise<FlowRecord> => {
+    const query = request.query as Record<string, unknown>;
+    const repo = queryText(query, 'repo');
+    const workspace = queryText(query, 'workspace');
+    const scope = repo === undefined && workspace === undefined ? undefined : mapTarget(repo, workspace);
+    return flows.get(flowParam(request), waitOf(query, 0), scope);
+  });
+
+  /** The user accepts a flow, bound to the content hash they saw. */
+  app.post('/api/v1/flows/:id/accept', { config: USER_DECISION }, async (request): Promise<FlowRecord> => {
+    const id = flowParam(request);
+    const body = parse(flowAcceptRequestSchema, request.body);
+    checkDecisionConfirmation(request, `FLW-${id}`, body.confirmFlowId, `Accepting from the dashboard needs the flow ID typed as confirmation (FLW-${id})`);
+    return flows.accept(id, body.contentHash, decisionChannel(request), new Date());
+  });
+
+  /** The user deletes a flow, a draft or an accepted one. */
+  app.post('/api/v1/flows/:id/delete', { config: USER_DECISION }, async (request) => {
+    const id = flowParam(request);
+    const body = parse(flowDeleteRequestSchema, request.body);
+    checkDecisionConfirmation(request, `FLW-${id}`, body?.confirmFlowId, `Deleting from the dashboard needs the flow ID typed as confirmation (FLW-${id})`);
+    return flows.delete(id, decisionChannel(request), new Date());
   });
 
   // --- Data: what JERRY stores, and deleting old data ---------------------------------------------

@@ -98,7 +98,8 @@ export function isInstruction(file: string): Pick<InstructionEntry, 'kind' | 'ro
 }
 
 function settingsNotes(kind: InstructionEntry['kind'], text: string | null): string[] {
-  if (text === null) return [];
+  // Only the JSON configuration files are parsed; rules files are Markdown and get no notes.
+  if (text === null || (kind !== 'claude-settings' && kind !== 'mcp-config')) return [];
   let json: Record<string, unknown>;
   try {
     json = JSON.parse(text) as Record<string, unknown>;

@@ -5,6 +5,7 @@ import { computed, defineComponent, onMounted, ref } from 'vue';
 import { api, HttpError } from '../api';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Emoji } from '../components/Emoji';
+import { MapCard } from '../components/map/MapCard';
 import { StatusBadge } from '../components/StatusBadge';
 import { TaskTile } from '../components/TaskTile';
 import { Button } from '../components/ui/button';
@@ -247,6 +248,7 @@ export const WorkspacePage = defineComponent({
               )}
             </CardContent>
           </Card>
+          <MapCard key={current.name} scope={{ kind: 'workspace', name: current.name }} />
           <Card>
             <CardHeader>
               <CardTitle class="flex items-center">

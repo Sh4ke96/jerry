@@ -28,6 +28,7 @@ export * from './agents.js';
 export * from './emoji.js';
 export * from './skills.js';
 export * from './workspaces.js';
+export * from './map.js';
 
 // ---------------------------------------------------------------------------
 // Claude Code hook input (stdin of a command hook)
@@ -331,7 +332,7 @@ export const modelChoiceRoleSchema = z.enum([...MODEL_CHOICE_ROLES.map((role) =>
 /** One read-only subagent (phase analysis/review) or routine skill (phase skill): the user's choice in effect and the plugin's default. */
 export const agentModelEntrySchema = z.object({
   role: z.string(),
-  phase: z.enum(['analysis', 'review', 'skill']),
+  phase: z.enum(['analysis', 'review', 'flows', 'skill']),
   model: agentModelSchema,
   effort: agentEffortSchema,
   defaults: agentModelChoiceSchema,

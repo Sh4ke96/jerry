@@ -8,7 +8,8 @@ import { samplePlan } from '../../../tests/helpers/plan-fixture';
 import { sampleReport } from '../../../tests/helpers/report-fixture';
 import { App } from '../src/App';
 import { HUMAN_TEXT } from '../src/lib/human-text';
-import { parseRoute, route } from '../src/router';
+import { mapHref, parseRoute, route } from '../src/router';
+import { FLOW_ADMIN, FLOW_CART, flowListResponse, mapResponse, ORDER as MAP_ORDER, sampleFlows, summaryResponse } from './map-fixture';
 import { setTheme, startTheme, THEME_STORAGE_KEY } from '../src/lib/theme';
 import { startDashboard, state } from '../src/state';
 import { taskFilters } from '../src/views/Tasks';
@@ -642,8 +643,19 @@ describe('Dashboard app', () => {
     expect(Object.keys(SOURCES).length).toBeGreaterThan(20);
     for (const [name, source] of Object.entries(SOURCES)) expect(source, name).not.toMatch(/\sstyle=|:style|<style/);
 
+    // The project map answers with a Pobudka-shaped map and its flows, so its levels, the flow pages and the diagrams are checked too.
+    const base = globalThis.fetch;
+    const answer = (value: unknown) => new Response(JSON.stringify(value), { status: 200, headers: { 'content-type': 'application/json' } });
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (url.startsWith('/api/v1/map?repo=')) return answer(url.includes('summary=1') ? summaryResponse() : mapResponse());
+      if (url.startsWith('/api/v1/flows?repo=')) return answer(flowListResponse());
+      const flow = sampleFlows().find((candidate) => url.startsWith(`/api/v1/flows/${candidate.id}?repo=`));
+      return flow === undefined ? base(url, init) : answer(flow);
+    });
+
     // Rendered: no <style> element; the only inline styles are the ones reka-ui's primitives set
-    // through the CSSOM (allowed by style-src 'self'): its CSS variables, outline and animation settings.
+    // through the CSSOM (allowed by style-src 'self'): its CSS variables, outline and animation settings,
+    // and the pointer-events of a Select's shown value (the map's context filter).
     const wrapper = await mountApp();
     const check = (label: string) => {
       expect(wrapper.html(), label).not.toContain('<style');
@@ -652,7 +664,8 @@ describe('Dashboard app', () => {
           .split(';')
           .map((declaration) => declaration.split(':')[0]!.trim())
           .filter((property) => property !== '');
-        for (const property of properties) expect(property, `${label}: ${element.html().slice(0, 120)}`).toMatch(/^(--reka-[\w-]+|outline(-\w+)?|animation-duration|animation-name|transition-duration)$/);
+        const allowed = element.attributes('data-slot') === 'select-value' ? /^pointer-events$/ : /^(--reka-[\w-]+|outline(-\w+)?|animation-duration|animation-name|transition-duration)$/;
+        for (const property of properties) expect(property, `${label}: ${element.html().slice(0, 120)}`).toMatch(allowed);
       }
     };
     for (const label of ['Overview', 'Tasks', 'Projects', 'Timeline', 'Data', 'Evals']) {
@@ -676,6 +689,50 @@ describe('Dashboard app', () => {
       await flushPromises();
       check(address);
     }
+    // The project map at every level; the diagram places its boxes with SVG attributes only.
+    const shop = { kind: 'repo', root: 'D:\\Work\\shop' } as const;
+    const mapAddresses = [
+      mapHref(shop),
+      mapHref(shop, { level: 'group', group: 'ctx:customer' }),
+      mapHref(shop, { level: 'node', node: MAP_ORDER }),
+      mapHref(shop, { level: 'paths', node: MAP_ORDER }),
+      mapHref(shop, { level: 'paths', node: MAP_ORDER, table: true }),
+      mapHref(shop, { level: 'unresolved' }),
+      mapHref(shop, { level: 'unlinked' }),
+      mapHref(shop, { level: 'flows' }),
+      // A flow page with a jump, an item gone from the map and its diagram; a stale one with its warning.
+      mapHref(shop, { level: 'flow', flow: FLOW_ADMIN }),
+      mapHref(shop, { level: 'flow', flow: FLOW_CART }),
+    ];
+    for (const address of mapAddresses) {
+      window.location.hash = address;
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+      await flushPromises();
+      expect(wrapper.find('[data-project-map]').exists(), address).toBe(true);
+      check(address);
+    }
+    // The last flow page really rendered: its steps, its warning and its diagram, placed with SVG attributes only.
+    expect(wrapper.findAll('[data-flow-steps] ol > li').length).toBeGreaterThan(0);
+    expect(wrapper.find('[data-flow-stale]').exists()).toBe(true);
+    expect(wrapper.findAll('[data-flow-diagram-section] [data-map-node]').length).toBeGreaterThan(0);
+    for (const element of wrapper.findAll('[data-flow-diagram-section], [data-flow-diagram-section] *')) expect(element.attributes('style'), element.html().slice(0, 80)).toBeUndefined();
+    // The flowchart too: shapes, arrows and labels placed with SVG attributes only.
+    expect(wrapper.findAll('[data-flow-chart] [data-flow-block]').length).toBeGreaterThan(0);
+    for (const element of wrapper.findAll('[data-flow-chart-section], [data-flow-chart-section] *')) expect(element.attributes('style'), element.html().slice(0, 80)).toBeUndefined();
+    // The confirmation dialog of a flow decision too.
+    await wrapper.get('[data-flow-accept]').trigger('click');
+    await flushPromises();
+    expect(document.body.querySelector('[role="alertdialog"]')).not.toBeNull();
+    check('flow accept dialog');
+    document.body.querySelector<HTMLButtonElement>('[role="alertdialog"] button[type="button"]')?.click();
+    await flushPromises();
+    await nav(wrapper, 'Projects').trigger('click');
+    await flushPromises();
+    window.location.hash = mapHref(shop, { level: 'paths', node: MAP_ORDER });
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    await flushPromises();
+    expect(wrapper.findAll('[data-map-diagram] [data-map-node]').length).toBeGreaterThan(0);
+    for (const element of wrapper.findAll('[data-map-diagram], [data-map-diagram] *')) expect(element.attributes('style'), element.html().slice(0, 80)).toBeUndefined();
     wrapper.unmount();
   });
 

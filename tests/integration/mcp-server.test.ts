@@ -41,8 +41,10 @@ describe('JERRY MCP server (bundled)', () => {
     expect(described('submit_review')).toContain('The title stays technical and unchanged between rounds');
     expect(described('get_review')).toContain('the language reviewers write their finding cards in');
     const names = listed.tools.map((tool) => tool.name).sort();
-    expect(names).toEqual(['assign_work', 'check_paths', 'draft_report', 'finish_review', 'get_analysis', 'get_final_report', 'get_history', 'get_project_profile', 'get_review', 'get_state', 'list_deviations', 'list_findings', 'record_artifact', 'report_fixes', 'save_checkpoint', 'start_task', 'submit_analysis_report', 'submit_fix_plan', 'submit_plan', 'submit_report', 'submit_review', 'wait_for_decision']);
-    expect(listed.tools.filter((tool) => !tool.annotations.readOnlyHint).map((tool) => tool.name)).toEqual(['submit_plan', 'start_task', 'record_artifact', 'submit_review', 'finish_review', 'submit_fix_plan', 'report_fixes', 'assign_work', 'submit_analysis_report', 'submit_report', 'save_checkpoint']);
+    expect(names).toEqual(['assign_work', 'check_paths', 'draft_report', 'finish_review', 'get_analysis', 'get_final_report', 'get_history', 'get_project_map', 'get_project_profile', 'get_review', 'get_state', 'list_deviations', 'list_findings', 'record_artifact', 'report_fixes', 'save_checkpoint', 'start_task', 'submit_analysis_report', 'submit_fix_plan', 'submit_flow', 'submit_plan', 'submit_report', 'submit_review', 'wait_for_decision']);
+    expect(listed.tools.filter((tool) => !tool.annotations.readOnlyHint).map((tool) => tool.name)).toEqual(['submit_plan', 'start_task', 'record_artifact', 'submit_review', 'finish_review', 'submit_fix_plan', 'report_fixes', 'assign_work', 'submit_flow', 'submit_analysis_report', 'submit_report', 'save_checkpoint']);
+    // A flow is saved as a draft only the user accepts; the tool says so.
+    expect(described('submit_flow')).toContain('saved as a draft that only the user can accept or delete');
     expect(names.some((name) => /approve|accept|reject|exclude|pause|resume|cancel|done|complete/.test(name))).toBe(false);
   });
 

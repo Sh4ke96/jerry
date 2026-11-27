@@ -786,4 +786,103 @@ export const MIGRATIONS: Readonly<Record<string, Migration>> = {
       await db.schema.alterTable('findings').addColumn('card_json', 'text').execute();
     },
   },
+
+  '0032_project_maps': {
+    async up(db: Kysely<unknown>): Promise<void> {
+      // The project map of a repository (structure only: names, repo-relative paths, relations and
+      // file:line evidence, never code or values). project_map_files keeps each file's extractor facts
+      // with the stamp and hash that decide whether the next scan reads it again; project_maps keeps
+      // how the latest scan went. Only projects get rows; forgetting a repository deletes them.
+      await db.schema
+        .createTable('project_map_files')
+        .addColumn('id', 'integer', (column) => column.primaryKey().autoIncrement())
+        .addColumn('repo_root', 'text', (column) => column.notNull())
+        .addColumn('path', 'text', (column) => column.notNull())
+        .addColumn('stamp', 'text', (column) => column.notNull())
+        .addColumn('sha256', 'text', (column) => column.notNull())
+        .addColumn('extractor', 'text', (column) => column.notNull())
+        .addColumn('extractor_version', 'text', (column) => column.notNull())
+        .addColumn('facts_json', 'text', (column) => column.notNull())
+        .addUniqueConstraint('project_map_files_repo_path', ['repo_root', 'path'])
+        .execute();
+      await db.schema
+        .createTable('project_maps')
+        .addColumn('repo_root', 'text', (column) => column.primaryKey())
+        .addColumn('format', 'integer', (column) => column.notNull())
+        .addColumn('scanned_at', 'text')
+        .addColumn('duration_ms', 'integer')
+        .addColumn('complete', 'integer', (column) => column.notNull().defaultTo(0))
+        .addColumn('truncated', 'integer', (column) => column.notNull().defaultTo(0))
+        .addColumn('extractors_json', 'text', (column) => column.notNull().defaultTo('[]'))
+        .addColumn('files', 'integer', (column) => column.notNull().defaultTo(0))
+        // Files the scan read again (the others came from the previous scan's records).
+        .addColumn('files_read', 'integer', (column) => column.notNull().defaultTo(0))
+        .addColumn('unreadable_json', 'text', (column) => column.notNull().defaultTo('[]'))
+        .addColumn('directory_stamps_json', 'text', (column) => column.notNull().defaultTo('{}'))
+        // The budgets that stopped the scan, in words; '[]' when it was complete.
+        .addColumn('limits_json', 'text', (column) => column.notNull().defaultTo('[]'))
+        // The last scan's error; the files and the summary of the scan before it stay.
+        .addColumn('error', 'text')
+        .execute();
+    },
+  },
+
+  '0033_project_flows': {
+    async up(db: Kysely<unknown>): Promise<void> {
+      // Business flows on the project map (layer 2): Claude's account of how something works, as
+      // ordered steps that point at map nodes with file:line evidence. A flow belongs to one
+      // repository (repo_root) or one workspace (workspace_id, so a rename keeps it). The hashes of
+      // the cited files and the repository keys are taken at submit, so freshness is computed on
+      // read. Only the user sets accepted_*; the content hash binds it to what the user saw.
+      await db.schema
+        .createTable('project_flows')
+        .addColumn('id', 'integer', (column) => column.primaryKey().autoIncrement())
+        .addColumn('repo_root', 'text')
+        .addColumn('workspace_id', 'integer')
+        .addColumn('title', 'text', (column) => column.notNull())
+        .addColumn('summary', 'text', (column) => column.notNull())
+        .addColumn('language', 'text', (column) => column.notNull())
+        .addColumn('actors_json', 'text', (column) => column.notNull())
+        .addColumn('steps_json', 'text', (column) => column.notNull())
+        .addColumn('not_covered_json', 'text', (column) => column.notNull().defaultTo('[]'))
+        // Every node id of every step, flat, for "flows through this node".
+        .addColumn('node_ids_json', 'text', (column) => column.notNull().defaultTo('[]'))
+        // repoRoot -> { path -> sha256 } of the cited files, from project_map_files at submit.
+        .addColumn('cited_hashes_json', 'text', (column) => column.notNull().defaultTo('{}'))
+        // Repository key (as in node ids) -> repository root at submit.
+        .addColumn('repo_keys_json', 'text', (column) => column.notNull().defaultTo('{}'))
+        .addColumn('content_hash', 'text', (column) => column.notNull())
+        .addColumn('author_role', 'text', (column) => column.notNull())
+        .addColumn('author_agent_id', 'text')
+        .addColumn('author_session_id', 'text')
+        .addColumn('author_agent_type', 'text')
+        .addColumn('author_independent', 'integer', (column) => column.notNull().defaultTo(0))
+        .addColumn('author_note', 'text', (column) => column.notNull().defaultTo(''))
+        .addColumn('created_at', 'text', (column) => column.notNull())
+        .addColumn('accepted_at', 'text')
+        .addColumn('accepted_hash', 'text')
+        .addColumn('accepted_channel', 'text')
+        .addCheckConstraint('project_flows_one_scope', sql`(repo_root IS NULL) <> (workspace_id IS NULL)`)
+        .execute();
+      await db.schema.createIndex('project_flows_repo').on('project_flows').column('repo_root').execute();
+      await db.schema.createIndex('project_flows_workspace').on('project_flows').column('workspace_id').execute();
+    },
+  },
+
+  '0034_flow_graphs': {
+    async up(db: Kysely<unknown>): Promise<void> {
+      // Business flows become flowcharts. format 1: steps_json is an ordered list of steps (flows
+      // stored before flowcharts, read as a chain); format 2: steps_json holds the blocks and
+      // arrows_json the arrows between them. Existing rows are never rewritten: their content, content
+      // hash and accepted hash stay as the user saw them.
+      await db.schema
+        .alterTable('project_flows')
+        .addColumn('format', 'integer', (column) => column.notNull().defaultTo(1))
+        .execute();
+      await db.schema
+        .alterTable('project_flows')
+        .addColumn('arrows_json', 'text', (column) => column.notNull().defaultTo('[]'))
+        .execute();
+    },
+  },
 };

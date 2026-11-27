@@ -12,6 +12,7 @@ import { excludeRepository, includeRepository, listRepositories } from './repo-c
 import { addProject, listProjects, removeProject } from './project-commands.js';
 import { forgetRepository, pruneData, showDataUsage } from './data-commands.js';
 import { graphCommand, profileCommand, scanCommand } from './scan-command.js';
+import { repositoryMap, workspaceMap, type MapCommandOptions } from './map-commands.js';
 import { setSetting, showSettings } from './settings-commands.js';
 import { addSkill, listSkills, removeSkill, setSkillEnabled, setSkillStates, showSkill, updateSkill } from './skill-commands.js';
 import { addToWorkspace, createWorkspace, deleteWorkspace, listWorkspaces, removeFromWorkspace, renameWorkspace, showWorkspace } from './workspace-commands.js';
@@ -230,6 +231,14 @@ workspace.command('add <name> <folder>').description('Add a repository to a work
 workspace.command('remove <name> <folder>').description('Take a repository out of a workspace; it stays a project (interactive confirmation)').action((name: string, folder: string) => removeFromWorkspace(name, folder));
 workspace.command('rename <name> <new-name>').description('Rename a workspace (interactive confirmation)').action((name: string, next: string) => renameWorkspace(name, next));
 workspace.command('delete <name>').description('Delete a workspace; its repositories stay projects (interactive confirmation)').action((name: string) => deleteWorkspace(name));
+workspace
+  .command('map <name>')
+  .description("Show the joined map of a workspace's projects: front-end requests linked to the API routes they reach (read-only)")
+  .option('--search <words>', 'nodes whose name, id or file matches')
+  .option('--through <node>', 'every path through a node (its id or an unambiguous name), from pages to tables')
+  .option('--depth <n>', 'steps on each side of the --through node, 1 to 8 (default 8: whole flows)', positiveInteger)
+  .option('--json', 'print the map (or the answer) as JSON', false)
+  .action((name: string, options: MapCommandOptions) => workspaceMap(name, options));
 
 const project = program.command('project').description('Projects: the repositories JERRY monitors (elsewhere only hard rules apply)');
 project
@@ -263,6 +272,14 @@ repo
   .description('Show links between the repositories JERRY knows: local path dependencies, shared packages, API contracts')
   .option('--json', 'print the graph as JSON', false)
   .action((options: { json: boolean }) => graphCommand(options));
+repo
+  .command('map [path]')
+  .description('Show the project map: routes by context, the classes and models behind them, pages and their API calls (read-only; scanned on first use)')
+  .option('--search <words>', 'nodes whose name, id or file matches')
+  .option('--through <node>', 'every path through a node (its id or an unambiguous name), from pages to tables')
+  .option('--depth <n>', 'steps on each side of the --through node, 1 to 8 (default 8: whole flows)', positiveInteger)
+  .option('--json', 'print the map (or the answer) as JSON', false)
+  .action((target: string | undefined, options: MapCommandOptions) => repositoryMap(target, options));
 
 program
   .command('events')

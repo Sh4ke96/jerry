@@ -40,6 +40,9 @@ import { EvalRunPage } from './views/EvalRunPage';
 import { shownWorkspace, WorkspacePage } from './views/WorkspacePage';
 import { Evals } from './views/Evals';
 import { Overview } from './views/Overview';
+import { mapLanguage } from './components/map/parts';
+import { mapText } from './lib/map-text';
+import { mapScopeName, ProjectMap } from './views/ProjectMap';
 import { ProjectPage } from './views/ProjectPage';
 import { Projects } from './views/Projects';
 import { Settings } from './views/Settings';
@@ -150,8 +153,8 @@ export const App = defineComponent({
     onMounted(() => (stopRouter = startRouter()));
     onUnmounted(() => stopRouter?.());
 
-    // A workspace page belongs to Projects in the sidebar and the header.
-    const view = computed(() => (route.value.section === 'workspaces' ? 'projects' : route.value.section));
+    // A workspace page and a project map belong to Projects in the sidebar and the header.
+    const view = computed(() => (route.value.section === 'workspaces' || route.value.section === 'map' ? 'projects' : route.value.section));
     const waiting = computed(() => state.tasks.filter(waitsForUser).length);
     const title = computed(() => (view.value === 'settings' ? 'Settings' : (VIEWS.find((item) => item.id === view.value)?.label ?? '')));
     /** The page inside a section (a task, a project), shown after the section's name. */
@@ -162,6 +165,7 @@ export const App = defineComponent({
       if (current.section === 'skills' && current.name !== undefined) return current.name;
       if (current.section === 'evals' && current.runId !== undefined) return current.runId;
       if (current.section === 'workspaces') return shownWorkspace.value?.id === current.id ? shownWorkspace.value.name : 'Workspace';
+      if (current.section === 'map') return `${mapScopeName(current.scope)} · ${mapText(mapLanguage()).title}`;
       return null;
     });
 
@@ -184,6 +188,9 @@ export const App = defineComponent({
           return <Data />;
         case 'workspaces':
           return <WorkspacePage key={current.id} id={current.id} />;
+        case 'map':
+          // Keyed by whose map it is: moving between levels keeps the loaded map.
+          return <ProjectMap key={`${current.scope.kind}:${current.scope.kind === 'repo' ? current.scope.root : current.scope.name}`} scope={current.scope} view={current.view} />;
         case 'evals':
           return current.runId === undefined ? <Evals /> : <EvalRunPage key={current.runId} runId={current.runId} />;
         case 'settings':

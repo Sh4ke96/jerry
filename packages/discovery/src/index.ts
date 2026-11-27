@@ -8,6 +8,7 @@ export * from './graph.js';
 export * from './knowledge.js';
 export * from './profile.js';
 export * from './walker.js';
+export * from './map/index.js';
 
 export interface RepositoryScanResult extends RepositoryScan {
   root: string;

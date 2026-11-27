@@ -167,6 +167,89 @@ export interface ProjectProfilesTable {
   updated_at: string;
 }
 
+/** One file of a project's map (0032): the extractor's facts with the stamp and hash that decide a re-read. */
+export interface ProjectMapFilesTable {
+  id: Generated<number>;
+  /** Git working tree root as found on disk. */
+  repo_root: string;
+  /** Repo-relative, forward slashes. */
+  path: string;
+  /** size:mtimeMs. */
+  stamp: string;
+  sha256: string;
+  extractor: string;
+  extractor_version: string;
+  /** The extractor's facts (JSON): structure only, never code or values. */
+  facts_json: string;
+}
+
+/** How the latest map scan of a project went (0032); its files are in project_map_files. */
+export interface ProjectMapsTable {
+  repo_root: string;
+  /** MAP_FORMAT of the scan; an older one is rescanned. */
+  format: number;
+  /** Null until a scan finished (a first scan that failed records only its error). */
+  scanned_at: string | null;
+  duration_ms: number | null;
+  complete: Generated<number>;
+  truncated: Generated<number>;
+  extractors_json: Generated<string>;
+  files: Generated<number>;
+  /** Files the scan read again; the others came from the previous scan's records. */
+  files_read: Generated<number>;
+  unreadable_json: Generated<string>;
+  /** Folder stamps of the walk (JSON object), for the cheap staleness check; '{}' without. */
+  directory_stamps_json: Generated<string>;
+  /** The budgets that stopped the scan, in words (JSON array); '[]' when it was complete. */
+  limits_json: Generated<string>;
+  /** Why the last scan failed; the previous map stays. */
+  error: string | null;
+}
+
+/**
+ * A business flow on the project map (0033): Claude's account of how something works, verified
+ * against the map at submit. One repository (repo_root) or one workspace (workspace_id) per row.
+ */
+export interface ProjectFlowsTable {
+  /** Shown as FLW-<id>. */
+  id: Generated<number>;
+  repo_root: string | null;
+  workspace_id: number | null;
+  title: string;
+  summary: string;
+  /** pl or en. */
+  language: string;
+  actors_json: string;
+  /** Format 1: the ordered steps; format 2: the flowchart's blocks (JSON array). */
+  steps_json: string;
+  /** 1 = a list of steps (stored before flowcharts, read as a chain); 2 = a flowchart. */
+  format: Generated<number>;
+  /** The flowchart's arrows (JSON array); '[]' for format 1. */
+  arrows_json: Generated<string>;
+  not_covered_json: Generated<string>;
+  /** Every node id of every step or block (JSON array). */
+  node_ids_json: Generated<string>;
+  /** repoRoot -> { repo-relative path -> sha256 } of the cited files at submit (JSON). */
+  cited_hashes_json: Generated<string>;
+  /** Repository key -> repository root at submit (JSON). */
+  repo_keys_json: Generated<string>;
+  /** sha256:<hex> of the canonical submission; accepting binds to it. */
+  content_hash: string;
+  /** The registry role that wrote it (jerry-flow-analyst), or main-session. */
+  author_role: string;
+  author_agent_id: string | null;
+  author_session_id: string | null;
+  author_agent_type: string | null;
+  author_independent: Generated<number>;
+  author_note: Generated<string>;
+  created_at: string;
+  /** Set only by the user. */
+  accepted_at: string | null;
+  accepted_hash: string | null;
+  /** cli or dashboard. */
+  accepted_channel: string | null;
+}
+
 /** Runs of Core's final checks; DONE follows only a passing one. */
 export interface TaskCompletionChecksTable {
   id: Generated<number>;
@@ -582,6 +665,9 @@ export interface JerrySchema {
   task_completion_checks: TaskCompletionChecksTable;
   git_snapshots: GitSnapshotsTable;
   project_profiles: ProjectProfilesTable;
+  project_map_files: ProjectMapFilesTable;
+  project_maps: ProjectMapsTable;
+  project_flows: ProjectFlowsTable;
   agent_runs: AgentRunsTable;
   analysis_reports: AnalysisReportsTable;
   findings: FindingsTable;

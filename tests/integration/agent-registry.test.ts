@@ -39,6 +39,11 @@ describe('agent registry and plugin subagents', () => {
     for (const phase of ['analysis', 'review'] as const) {
       expect(AGENT_ROLES.filter((role) => role.phase === phase), phase).toHaveLength(MAX_SUBAGENTS);
     }
+    // /jerry:flows starts flow analysts of one role, at most three at a time.
+    const flowRoles = AGENT_ROLES.filter((role) => role.phase === 'flows');
+    expect(flowRoles.length).toBeGreaterThan(0);
+    expect(flowRoles.length).toBeLessThanOrEqual(MAX_SUBAGENTS);
+    expect(flowRoles.every((role) => role.readOnly)).toBe(true);
   });
 
   it('is part of the built plugin', () => {

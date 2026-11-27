@@ -304,6 +304,106 @@ describe('openJerryDatabase', () => {
     await upgraded.close();
   });
 
+  it('adds project maps (0032): one row per file and repository, one scan row per repository with defaults', async () => {
+    const where = location();
+    const before = Object.fromEntries(Object.entries(MIGRATIONS).filter(([name]) => name < '0032'));
+    const old = await openJerryDatabase({ ...where, migrations: before });
+    await old.close();
+
+    const upgraded = await openJerryDatabase(where);
+    expect(upgraded.migration).toBe(LATEST);
+    const file = { repo_root: 'D:/Work/api', path: 'app/Models/Order.php', stamp: '120:1', sha256: 'a'.repeat(64), extractor: 'laravel', extractor_version: '1', facts_json: '{"classes":[]}' };
+    await upgraded.db.insertInto('project_map_files').values(file).execute();
+    await expect(upgraded.db.insertInto('project_map_files').values(file).execute()).rejects.toThrow(/UNIQUE/);
+    // The same path in another repository is another row.
+    await upgraded.db.insertInto('project_map_files').values({ ...file, repo_root: 'D:/Work/shop' }).execute();
+    expect(await upgraded.db.selectFrom('project_map_files').select('repo_root').orderBy('repo_root').execute()).toEqual([{ repo_root: 'D:/Work/api' }, { repo_root: 'D:/Work/shop' }]);
+
+    // A first scan that failed records only its error.
+    await upgraded.db.insertInto('project_maps').values({ repo_root: 'D:/Work/api', format: 1, scanned_at: null, duration_ms: null, error: 'scan timed out' }).execute();
+    expect(await upgraded.db.selectFrom('project_maps').selectAll().execute()).toEqual([
+      { repo_root: 'D:/Work/api', format: 1, scanned_at: null, duration_ms: null, complete: 0, truncated: 0, extractors_json: '[]', files: 0, files_read: 0, unreadable_json: '[]', directory_stamps_json: '{}', limits_json: '[]', error: 'scan timed out' },
+    ]);
+    await expect(upgraded.db.insertInto('project_maps').values({ repo_root: 'D:/Work/api', format: 1, scanned_at: null, duration_ms: null, error: null }).execute()).rejects.toThrow(/UNIQUE|PRIMARY/);
+    await upgraded.close();
+  });
+
+  it('adds project flows (0033): one scope per flow, defaults for the JSON columns, accepted only when set', async () => {
+    const where = location();
+    const before = Object.fromEntries(Object.entries(MIGRATIONS).filter(([name]) => name < '0033'));
+    const old = await openJerryDatabase({ ...where, migrations: before });
+    await old.close();
+
+    const upgraded = await openJerryDatabase(where);
+    expect(upgraded.migration).toBe(LATEST);
+    const flow = {
+      title: 'Placing an order',
+      summary: 'The customer orders and pays.',
+      language: 'en',
+      actors_json: '[{"kind":"customer"}]',
+      steps_json: '[]',
+      content_hash: `sha256:${'b'.repeat(64)}`,
+      author_role: 'jerry-flow-analyst',
+      author_agent_id: 'agent-1',
+      author_session_id: 'session-1',
+      author_agent_type: 'jerry:jerry-flow-analyst',
+      created_at: '2026-11-27T10:00:00.000Z',
+      accepted_at: null,
+      accepted_hash: null,
+      accepted_channel: null,
+    };
+    const inserted = await upgraded.db.insertInto('project_flows').values({ ...flow, repo_root: 'D:/Work/api', workspace_id: null }).returning('id').executeTakeFirstOrThrow();
+    await upgraded.db.insertInto('project_flows').values({ ...flow, repo_root: null, workspace_id: 3 }).execute();
+    const stored = await upgraded.db.selectFrom('project_flows').selectAll().where('id', '=', inserted.id).executeTakeFirstOrThrow();
+    expect(stored).toMatchObject({ not_covered_json: '[]', node_ids_json: '[]', cited_hashes_json: '{}', repo_keys_json: '{}', author_independent: 0, author_note: '', accepted_at: null });
+    // A flow belongs to exactly one scope: a repository or a workspace.
+    await expect(upgraded.db.insertInto('project_flows').values({ ...flow, repo_root: 'D:/Work/api', workspace_id: 3 }).execute()).rejects.toThrow(/CHECK/);
+    await expect(upgraded.db.insertInto('project_flows').values({ ...flow, repo_root: null, workspace_id: null }).execute()).rejects.toThrow(/CHECK/);
+    await upgraded.close();
+  });
+
+  it('adds flow graphs (0034): stored flows keep their steps and hashes as format 1, new rows store arrows as format 2', async () => {
+    const where = location();
+    const before = Object.fromEntries(Object.entries(MIGRATIONS).filter(([name]) => name < '0034'));
+    const old = await openJerryDatabase({ ...where, migrations: before });
+    const steps = JSON.stringify([{ text: 'The customer pays.', actor: 0, nodeIds: ['route:api:POST /orders'], evidence: [], jump: { reason: 'The payment page posts here.' } }]);
+    const flow = {
+      repo_root: 'D:/Work/api',
+      workspace_id: null,
+      title: 'Placing an order',
+      summary: 'The customer orders and pays.',
+      language: 'en',
+      actors_json: '[{"kind":"customer"}]',
+      steps_json: steps,
+      content_hash: `sha256:${'b'.repeat(64)}`,
+      author_role: 'jerry-flow-analyst',
+      author_agent_id: null,
+      author_session_id: null,
+      author_agent_type: null,
+      created_at: '2026-11-27T10:00:00.000Z',
+      accepted_at: '2026-11-27T11:00:00.000Z',
+      accepted_hash: `sha256:${'b'.repeat(64)}`,
+      accepted_channel: 'dashboard',
+    };
+    await (old.db as unknown as Kysely<Record<string, Record<string, unknown>>>).insertInto('project_flows').values(flow).execute();
+    await old.close();
+
+    const upgraded = await openJerryDatabase(where);
+    expect(upgraded.migration).toBe(LATEST);
+    const stored = await upgraded.db.selectFrom('project_flows').selectAll().executeTakeFirstOrThrow();
+    // The stored flow is untouched: the same steps and hashes, read as format 1 with no arrows.
+    expect(stored).toMatchObject({ steps_json: steps, content_hash: flow.content_hash, accepted_hash: flow.accepted_hash, accepted_at: flow.accepted_at, format: 1, arrows_json: '[]' });
+
+    const arrows = JSON.stringify([{ from: 'B1', to: 'B2', label: 'Yes' }]);
+    const inserted = await upgraded.db
+      .insertInto('project_flows')
+      .values({ ...flow, title: 'Paying', steps_json: '[]', format: 2, arrows_json: arrows, accepted_at: null, accepted_hash: null, accepted_channel: null })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    expect(await upgraded.db.selectFrom('project_flows').select(['format', 'arrows_json']).where('id', '=', inserted.id).executeTakeFirstOrThrow()).toEqual({ format: 2, arrows_json: arrows });
+    await upgraded.close();
+  });
+
   it('gives skills installed before 0023 no states and leaves them unconverted', async () => {
     const where = location();
     const before = Object.fromEntries(Object.entries(MIGRATIONS).filter(([name]) => name < '0023'));

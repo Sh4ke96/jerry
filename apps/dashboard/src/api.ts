@@ -180,6 +180,34 @@ export const api = {
   /** Deletes everything about one repository after a backup; needs its root typed. */
   forget: (path: string, confirmation: string) => request<ForgetResult>('POST', '/api/v1/data/forget', { path, confirmation }),
   signOut: () => request<{ signedOut: true }>('POST', '/ui/logout', {}),
+  /**
+   * The project map of a repository (its absolute root) or a workspace (its name), raw: read it
+   * with readMapResponse. Core starts a scan when there is no map or it is out of date, unless
+   * `cached` asks for the stored map only; `summary` asks for the summary alone (empty node and
+   * edge lists). The cards ask for both. An older Core answers 404.
+   */
+  projectMap: (scope: MapScopeRequest, options: { cached?: boolean; summary?: boolean } = {}) => {
+    const params = new URLSearchParams();
+    if ('repo' in scope) params.set('repo', scope.repo);
+    if (options.summary === true) params.set('summary', '1');
+    if (options.cached === true) params.set('refresh', 'cached');
+    const query = params.toString();
+    const path = 'repo' in scope ? '/api/v1/map' : `/api/v1/workspaces/${encodeURIComponent(scope.workspace)}/map`;
+    return request<unknown>('GET', query === '' ? path : `${path}?${query}`);
+  },
+  /** The user's Rescan of a map: starts a read-only scan and answers the map as it is now (raw). */
+  scanProjectMap: (scope: MapScopeRequest) => request<unknown>('POST', '/api/v1/map/scan', scope),
+  /**
+   * The business flows of a repository or a workspace, without their steps, raw: read them with
+   * readFlowList. Freshness is computed by Core from the stored map. An older Core answers 404.
+   */
+  flows: (scope: MapScopeRequest) => request<unknown>('GET', `/api/v1/flows?${scopeQuery(scope)}`),
+  /** One flow of the map's scope with its steps (raw: read it with readFlowRecord); a flow of another scope answers 404. */
+  flow: (flowId: string, scope: MapScopeRequest) => request<unknown>('GET', `/api/v1/flows/${encodeURIComponent(flowId)}?${scopeQuery(scope)}`),
+  /** The user accepts a flow as it was shown: Core refuses when its content changed since (the hash). */
+  acceptFlow: (flowId: string, contentHash: string, confirmFlowId: string) => request<unknown>('POST', `/api/v1/flows/${encodeURIComponent(flowId)}/accept`, { contentHash, confirmFlowId }),
+  /** The user deletes a flow; the code and the map stay as they are. */
+  deleteFlow: (flowId: string, confirmFlowId: string) => request<unknown>('POST', `/api/v1/flows/${encodeURIComponent(flowId)}/delete`, { confirmFlowId }),
   /** Skills: JERRY's own (read-only), the ones added through JERRY, and the user's others. */
   skills: () => request<SkillsList>('GET', '/api/v1/skills'),
   skill: (name: string) => request<SkillDetail>('GET', `/api/v1/skills/${encodeURIComponent(name)}`),
@@ -199,6 +227,14 @@ export const api = {
   /** Moves the skill's folder to JERRY's backups; needs its name typed. */
   removeSkill: (name: string, confirmation: string) => request<SkillChangeResult>('POST', `/api/v1/skills/${encodeURIComponent(name)}/remove`, { confirmation }),
 };
+
+/** Whose map: one repository by its root, or a workspace by its name (the body of POST /api/v1/map/scan). */
+export type MapScopeRequest = { repo: string } | { workspace: string };
+
+/** "repo=<root>" or "workspace=<name>", encoded, for the flow routes. */
+function scopeQuery(scope: MapScopeRequest): string {
+  return new URLSearchParams('repo' in scope ? { repo: scope.repo } : { workspace: scope.workspace }).toString();
+}
 
 /** A GitHub URL or local path, or a zip chosen in the browser (base64). */
 export type SkillPreviewInput = { source?: string; upload?: { fileName: string; dataBase64: string } };

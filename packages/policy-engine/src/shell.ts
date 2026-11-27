@@ -272,6 +272,37 @@ function assessSed(args: string[]): ShellAssessment {
   return unsafe === undefined ? { readOnly: true, reason: 'sed only prints' } : writeCapable(`sed script "${unsafe}" is not print-only`);
 }
 
+/** The options of "jerry repo map" and "jerry workspace map" that take a value; each only shapes what is read. */
+const JERRY_MAP_VALUE_OPTION = /^--(search|through|depth)(=.*)?$/;
+
+/**
+ * Whether the arguments of a map command only read the map: its known options with their values, and
+ * at most `maxPositional` (at least `minPositional`) plain values left over, the path or workspace name.
+ * --search, --through and --depth take the next argument as their value unless it is given as =value;
+ * --json takes none. Any other option, a missing value, a value that looks like an option, or an extra
+ * word (say "flows accept FLW-1") makes the command write-capable: the CLI talks to Core with the
+ * user's token, so a later subcommand must not pass as a read.
+ */
+function mapArgumentsOnly(args: readonly string[], minPositional: number, maxPositional: number): boolean {
+  let positional = 0;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg === '--json') continue;
+    const option = JERRY_MAP_VALUE_OPTION.exec(arg);
+    if (option !== null) {
+      if (option[2] !== undefined) continue;
+      const value = args[index + 1];
+      if (value === undefined || value.startsWith('-')) return false;
+      index += 1;
+    } else if (arg.startsWith('-')) {
+      return false;
+    } else {
+      positional += 1;
+    }
+  }
+  return positional >= minPositional && positional <= maxPositional;
+}
+
 /** JERRY CLI commands that only read JERRY state. */
 function assessJerry(args: string[]): ShellAssessment {
   const [command, subcommand] = args;
@@ -283,6 +314,8 @@ function assessJerry(args: string[]): ShellAssessment {
     (command === 'repo' && subcommand === 'scan' && args.length <= 4 && args.slice(2).every((arg) => arg === '--json' || /^[\w.:\\/-]+$/.test(arg))) ||
     (command === 'repo' && subcommand === 'graph' && args.length <= 3 && args.slice(2).every((arg) => arg === '--json')) ||
     (command === 'repo' && subcommand === 'profile' && args.length <= 5 && args.slice(2).every((arg) => arg === '--json' || arg === '--refresh' || /^[\w.:\\/-]+$/.test(arg))) ||
+    (command === 'repo' && subcommand === 'map' && mapArgumentsOnly(args.slice(2), 0, 1)) ||
+    (command === 'workspace' && subcommand === 'map' && mapArgumentsOnly(args.slice(2), 1, 1)) ||
     (args.length === 3 && command === 'task' && subcommand === 'show' && /^JRY-\d{4,}$/i.test(args[2] ?? '')) ||
     (args.length === 2 && command === 'db' && subcommand === 'backups') ||
     (args.length === 2 && command === 'core' && subcommand === 'status');
