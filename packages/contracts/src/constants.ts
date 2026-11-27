@@ -106,6 +106,60 @@ export const WORKFLOW_EVENTS = [
  */
 export const WAIVABLE_FINAL_CHECK_CONDITIONS = ['report.no-failed-checks', 'report.no-critical-risks', 'code.unchanged-since-report'] as const;
 
+/** Who notices a change that a report's change story describes. */
+export const STORY_AUDIENCES = ['end-user', 'admin', 'api-client', 'developer', 'nobody'] as const;
+export type StoryAudience = (typeof STORY_AUDIENCES)[number];
+
+/** How much work a fix is, as the reviewer or the rule estimates it; never the implementing session. */
+export const FIX_EFFORTS = ['small', 'medium', 'large'] as const;
+export type FixEffort = (typeof FIX_EFFORTS)[number];
+
+/** Limits of the model-written human text: short enough to read at a glance and to keep reports cheap. */
+export const HUMAN_TEXT_LIMITS = {
+  storyPoints: 8,
+  storyTitle: 120,
+  storyBeforeAfter: 200,
+  storyAudienceNote: 60,
+  storyPaths: 10,
+  cardPlain: 160,
+  cardIfLeft: 300,
+  cardPlainFix: 300,
+} as const;
+
+type SeverityCode = 'P1' | 'P2' | 'P3' | 'P4';
+
+/**
+ * A finding's severity as a word for people, per language of the human text. Display only: P1–P4
+ * stay the stored values and what JERRY's logic and Claude see, and the code is shown next to the
+ * word. The words avoid "critical" and "high": that is the scale of report risks, and only those
+ * block DONE.
+ */
+export const SEVERITY_WORDS: Readonly<Record<'pl' | 'en', Readonly<Record<SeverityCode, string>>>> = {
+  en: { P1: 'Severe', P2: 'Serious', P3: 'Moderate', P4: 'Minor' },
+  pl: { P1: 'Bardzo poważne', P2: 'Poważne', P3: 'Umiarkowane', P4: 'Drobne' },
+};
+
+/** What JERRY recommends for a finding. Computed from facts; never written by a reviewer or by Claude. */
+export const FINDING_RECOMMENDATIONS = ['fix-now', 'fix-before-review-passes', 'can-wait'] as const;
+export type FindingRecommendation = (typeof FINDING_RECOMMENDATIONS)[number];
+
+/**
+ * JERRY's recommendation for a finding: P1, P2 and every security finding are fixed now; a P3
+ * review finding keeps the review from passing, so it is fixed before that; the rest can wait.
+ * There is no "reject": dismissing a finding is the user's decision alone.
+ */
+export function findingRecommendation(finding: { severity: SeverityCode; source: string; category: string }): FindingRecommendation {
+  if (finding.severity === 'P1' || finding.severity === 'P2') return 'fix-now';
+  if (finding.source === 'security' || finding.category === 'security') return 'fix-now';
+  if (finding.source === 'review' && finding.severity === 'P3') return 'fix-before-review-passes';
+  return 'can-wait';
+}
+
+/** An open (or accepted) review finding of P1–P3 keeps the review from passing. */
+export function findingBlocksReview(finding: { severity: SeverityCode; source: string; status: string }): boolean {
+  return finding.source === 'review' && finding.severity !== 'P4' && (finding.status === 'OPEN' || finding.status === 'ACCEPTED');
+}
+
 /** Who caused a transition: the user, Claude (through MCP) or JERRY Core itself. */
 export const WORKFLOW_ACTORS = ['user', 'claude', 'core'] as const;
 

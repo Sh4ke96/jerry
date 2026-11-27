@@ -1,10 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import type { Finding, FindingCard, ReviewState, Settings } from '@jerry/contracts';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { api, createFixtureRepo, runBridge, preToolUse, startCore, tempDir, type RunningCore } from '../helpers/harness.js';
 import { McpClient } from '../helpers/mcp-client.js';
 import { samplePlan } from '../helpers/plan-fixture.js';
-import { DECISION_WAIT_CALLS, DECISION_WAIT_MS, decisionNextStep, decisionSummary, nextAction, skillsInstruction, workspaceInstruction } from '../../apps/mcp-server/src/tools.js';
+import { changeStoryNote, DECISION_WAIT_CALLS, DECISION_WAIT_MS, decisionNextStep, decisionSummary, nextAction, qaLanguageNote, reviewDigest, skillsInstruction, workspaceInstruction } from '../../apps/mcp-server/src/tools.js';
 
 describe('JERRY MCP server (bundled)', () => {
   const base = tempDir('mcp');
@@ -33,7 +34,12 @@ describe('JERRY MCP server (bundled)', () => {
 
   it('offers state, checks and plan submission, and nothing that approves anything', async () => {
     const mcp = await connect();
-    const listed = (await mcp.request('tools/list'))['result'] as { tools: Array<{ name: string; annotations: { readOnlyHint: boolean } }> };
+    const listed = (await mcp.request('tools/list'))['result'] as { tools: Array<{ name: string; description: string; annotations: { readOnlyHint: boolean } }> };
+    // Reviewers learn from the tool itself that each finding carries a card for the user, and that the title must not change.
+    const described = (name: string): string => listed.tools.find((tool) => tool.name === name)!.description;
+    expect(described('submit_review')).toContain("Each finding also carries a card for the user, who does not read code, in the user's language");
+    expect(described('submit_review')).toContain('The title stays technical and unchanged between rounds');
+    expect(described('get_review')).toContain('the language reviewers write their finding cards in');
     const names = listed.tools.map((tool) => tool.name).sort();
     expect(names).toEqual(['assign_work', 'check_paths', 'draft_report', 'finish_review', 'get_analysis', 'get_final_report', 'get_history', 'get_project_profile', 'get_review', 'get_state', 'list_deviations', 'list_findings', 'record_artifact', 'report_fixes', 'save_checkpoint', 'start_task', 'submit_analysis_report', 'submit_fix_plan', 'submit_plan', 'submit_report', 'submit_review', 'wait_for_decision']);
     expect(listed.tools.filter((tool) => !tool.annotations.readOnlyHint).map((tool) => tool.name)).toEqual(['submit_plan', 'start_task', 'record_artifact', 'submit_review', 'finish_review', 'submit_fix_plan', 'report_fixes', 'assign_work', 'submit_analysis_report', 'submit_report', 'save_checkpoint']);
@@ -227,6 +233,48 @@ describe('wait_for_decision answers', () => {
     expect(skillsInstruction(ui, [{ taskId: 'JRY-0002', state: 'IMPLEMENTATION', classification: ['frontend', 'tests'] }])).toContain('"react-rules"');
     expect(skillsInstruction(ui, [{ taskId: 'JRY-0002', state: 'IMPLEMENTATION', classification: ['api-backend'] }])).toBe('');
     expect(skillsInstruction(ui, [{ taskId: 'JRY-0002', state: 'IMPLEMENTATION' }])).toContain('"react-rules"');
+  });
+
+  it('says what happened to the change story of a saved report, as information only', () => {
+    // Kept: nothing to say.
+    expect(changeStoryNote(true, true)).toBeNull();
+    // Submitted but not in the saved document: Core is older than the plugin. The user fixes that, not Claude.
+    const dropped = changeStoryNote(true, false)!;
+    expect(dropped).toContain('JERRY Core is older than this plugin and did not keep the change story');
+    expect(dropped).toContain('they run "jerry install" and restart Core (their commands, not yours)');
+    // None submitted: the user reads it first, and the report skill says how to write one.
+    const none = changeStoryNote(false, false)!;
+    expect(none).toMatch(/^No change story: the user reads it first/);
+    expect(none).toContain('/jerry:report');
+  });
+
+  it('names the language of all human text when a report is written in another one', () => {
+    const settings: Settings = { reviewMode: 'optional', qaLanguage: 'pl', usageShowBar: true, decisionConfirmation: 'typed' };
+    expect(qaLanguageNote('pl', settings)).toBeNull();
+    expect(qaLanguageNote(undefined, settings)).toBeNull();
+    // An older Core has no settings: no guess, no note.
+    expect(qaLanguageNote('en', null)).toBeNull();
+    const note = qaLanguageNote('en', settings)!;
+    expect(note).toContain('(the change story and the QA scenarios) is written in English');
+    expect(note).toContain("the user's language setting is Polish (get_state preferences.qaLanguage)");
+  });
+
+  it('gives Claude the review without any card text, and the language reviewers write cards in', () => {
+    const at = '2026-01-01T00:00:00.000Z';
+    const card: FindingCard = { plain: 'Klient widzi powitanie bez imienia.', ifLeft: 'Każdy, kto nie poda imienia, zobaczy urwane zdanie.', plainFix: 'Puste imię da samo „Hello!”.', effort: 'small', language: 'pl', author: 'reviewer', reviewer: { role: 'jerry-correctness-reviewer', independent: true } };
+    const finding: Finding = { findingId: 'FND-7', taskId: 'JRY-0001', repoRoot: 'D:/Work/Repo', ruleId: 'review', ruleVersion: '1', source: 'review', category: 'correctness', severity: 'P2', confidence: 0.8, file: 'src/greet.ts', lineStart: 3, lineEnd: 3, title: 'Blank names produce an odd greeting', evidence: 'return `Hello, ${name}!`', whyItMatters: 'Users see "Hello, !"', suggestedFix: 'Fall back to "Hello!"', card, planRelated: false, status: 'OPEN', statusReason: '', sessionId: null, agentId: null, firstSeenAt: at, lastSeenAt: at, updatedAt: at };
+    const review: ReviewState = { taskId: 'JRY-0001', state: 'REVIEW_REPORT', outcome: null, rounds: [], maxRounds: 3, openFindings: [finding] };
+    const settings: Settings = { reviewMode: 'optional', qaLanguage: 'en', usageShowBar: true, decisionConfirmation: 'typed' };
+
+    const digest = reviewDigest(review, settings);
+    expect(digest['openFindings']).toEqual(['FND-7 P2 src/greet.ts:3 Blank names produce an odd greeting → Fall back to "Hello!"']);
+    expect(digest['cardLanguage']).toMatchObject({ qaLanguage: 'en', name: 'English', note: expect.stringContaining('in English') });
+    const text = JSON.stringify(digest);
+    for (const sentence of [card.plain, card.ifLeft, card.plainFix]) expect(text).not.toContain(sentence);
+    expect(text).not.toContain('"card"');
+    // Without readable settings (an older Core) the digest is as before: no language, still no card.
+    expect(reviewDigest(review)).not.toHaveProperty('cardLanguage');
+    expect(JSON.stringify(reviewDigest(review))).not.toContain(card.plain);
   });
 
   it('knows the workspace: other repositories with waiting decisions, and a session in their parent folder', () => {

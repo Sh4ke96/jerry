@@ -27,6 +27,7 @@ import {
   type ProjectProfile,
   projectProfileSchema,
   type TaskDetail,
+  type ChangeStory,
   type ImplementationReport,
   type ImplementationReportRecord,
   type ReportEvidence,
@@ -39,9 +40,12 @@ import {
   type SessionRegistration,
   type StoredEvent,
   type Finding,
+  type FindingCard,
+  type FindingCardInput,
   type FindingCounts,
   type FindingEvent,
   type FindingStatus,
+  findingCardSchema,
   findingSchema,
   findingSeveritySchema,
   findingStatusSchema,
@@ -78,7 +82,9 @@ import {
   DEFAULT_USAGE_SHOW_BAR,
   DEFAULT_DECISION_CONFIRMATION,
   decisionConfirmationSchema,
+  type QaLanguage,
   qaLanguageSchema,
+  type StoryCoverage,
   type ReviewMode,
   reviewModeSchema,
   type Settings,
@@ -90,7 +96,7 @@ import { writeFileAtomic } from '@jerry/platform';
 import { applyEvent, effectiveReviewMode, evaluateCompletion, globsOverlap, isTerminal, planLayers, resolveReviewChoice, WORK_STATES, type TransitionContext } from '@jerry/workflow';
 import { MAX_SUBAGENTS } from '@jerry/contracts/agents';
 import type { ProfileFingerprints } from '@jerry/discovery';
-import type { DetectedFinding } from '@jerry/quality';
+import { ruleCard, type DetectedFinding } from '@jerry/quality';
 import { fingerprintFiles, gitReader, type GitReader, type GitSnapshot } from './git-reader.js';
 import { sql, type Kysely, type Selectable, type Transaction } from 'kysely';
 import { z } from 'zod';
@@ -757,13 +763,23 @@ export class StateStore {
     if (unknown.length > 0) {
       throw new StateError(400, `The report names repositories that are not part of ${taskId}'s plan: ${unknown.join(', ')}. Use one of ${roots.join(', ')}, or leave repository empty for ${task.repoRoot}.`);
     }
+    // The change story rests on the report's own changes: a point may name only files the report lists.
+    const listed = listedChanges(task, document);
+    const strayStoryPaths = [...new Set((document.story ?? []).flatMap((point) => point.paths.map((file) => file.trim()).filter((file) => changesNamedBy(listed, [file]).length === 0)))];
+    if (strayStoryPaths.length > 0) {
+      throw new StateError(400, `The change story names files that are not among the report's changes: ${strayStoryPaths.join(', ')}. Every path of a story point must be one of changes[].path: add the change, or correct the path.`);
+    }
     const gitNow = await this.prepareSnapshots(task, 'report');
     const quality = await this.qualityEvidence(task, document);
+    // Read before the transaction: the database has one connection.
+    const openFindings = document.story === undefined ? [] : await this.findings({ taskId, statuses: ['OPEN', 'ACCEPTED'] });
     const record = await this.database.db.transaction().execute(async (trx) => {
       const previous = await latestReportSubject(trx, taskId);
       const version = (previous?.version ?? 0) + 1;
       await this.transition(trx, taskId, 'report.submitted', submittedBy, `implementation report version ${version}`, at);
-      const evidence = { ...(await evidenceOfRepositories(trx, gitNow, document, at)), quality };
+      const recorded = { ...(await evidenceOfRepositories(trx, gitNow, document, at)), quality };
+      // A report without a story keeps its evidence exactly as before: no storyCoverage key.
+      const evidence: ReportEvidence = document.story === undefined ? recorded : { ...recorded, storyCoverage: storyCoverageOf(document.story, listed, recorded.unreportedEdits, openFindings) };
       await insertSnapshots(trx, gitNow, 'report', at);
       const record: ImplementationReportRecord = {
         taskId,
@@ -1050,7 +1066,15 @@ export class StateStore {
     if (filter.statuses !== undefined && filter.statuses.length > 0) query = query.where('status', 'in', [...filter.statuses]);
     if (filter.file !== undefined) query = query.where('file', '=', filter.file);
     const rows = await query.orderBy('id', 'desc').limit(filter.limit ?? 500).execute();
-    return rows.map(findingFromRow);
+    return rows.map((row) => this.findingOf(row));
+  }
+
+  /**
+   * A stored finding as every caller gets it, with its card: the reviewer's stored one, or the
+   * built-in rule's in the user's current language (so a language switch applies at once).
+   */
+  private findingOf(row: Selectable<JerrySchema['findings']>): Finding {
+    return findingFromRow(row, this.settingValues.qaLanguage);
   }
 
   async findingHistory(findingId: string): Promise<FindingEvent[]> {
@@ -1127,7 +1151,7 @@ export class StateStore {
         )
         .execute();
     }
-    return rows.map(findingFromRow);
+    return rows.map((row) => this.findingOf(row));
   }
 
   /**
@@ -1346,6 +1370,9 @@ export class StateStore {
         const file = located.relative;
         const fingerprint = createHash('sha256').update(`${fileKey(located.shown)}\n${finding.title.trim().toLowerCase().replace(/\s+/g, ' ')}`, 'utf8').digest('hex').slice(0, 16);
         const existing = await trx.selectFrom('findings').selectAll().where('task_id', '=', taskId).where('rule_id', '=', 'review').where('file', '=', file).where('fingerprint', '=', fingerprint).executeTakeFirst();
+        // The card is stored next to the finding and is no part of the fingerprint: the same problem
+        // told in other words stays one finding.
+        const cardJson = finding.card === undefined ? null : reviewCardJson(finding.card, review.role, independence.independent);
         let findingId: number;
         if (existing === undefined) {
           const inserted = await trx
@@ -1367,6 +1394,7 @@ export class StateStore {
               evidence: finding.evidence,
               why: finding.whyItMatters,
               fix: finding.suggestedFix,
+              card_json: cardJson,
               plan_related: 0,
               status: 'OPEN',
               status_reason: '',
@@ -1385,8 +1413,12 @@ export class StateStore {
         } else {
           findingId = existing.id;
           // The more severe report wins when two reviewers report the same problem.
-          const severity = SEVERITY_RANK[finding.severity] < SEVERITY_RANK[existing.severity as FindingSeverity] ? finding.severity : existing.severity;
-          await trx.updateTable('findings').set({ severity, last_seen_at: at, updated_at: at, line_start: finding.line, line_end: finding.lineEnd ?? finding.line }).where('id', '=', findingId).execute();
+          const moreSevere = SEVERITY_RANK[finding.severity] < SEVERITY_RANK[existing.severity as FindingSeverity];
+          const severity = moreSevere ? finding.severity : existing.severity;
+          // The card follows the more severe report, and a finding without a card takes the first one
+          // offered. A report without a card never clears the stored one.
+          const card = cardJson !== null && (moreSevere || storedCard(existing.card_json) === null) ? { card_json: cardJson } : {};
+          await trx.updateTable('findings').set({ severity, last_seen_at: at, updated_at: at, line_start: finding.line, line_end: finding.lineEnd ?? finding.line, ...card }).where('id', '=', findingId).execute();
           if (existing.status === 'FIXED') {
             await trx.updateTable('findings').set({ status: 'OPEN', status_reason: '' }).where('id', '=', findingId).execute();
             await insertFindingEvent(trx, findingId, 'FIXED', 'OPEN', 'core', `reported again by ${review.role} in review round ${round.round}`, at);
@@ -2635,6 +2667,58 @@ function reportsRepository(view: Task | RepoTask, repository: string): boolean {
   return repository.trim() === '' ? isPrimary(view) : sameRoot(repository, view.repoRoot);
 }
 
+/** A change a report lists, located in one of the task's repositories. */
+interface ListedChange {
+  repoRoot: string;
+  /** Relative to its repository, as the report gives it. */
+  relative: string;
+  /** As the task shows it: relative in its own repository, absolute in another. */
+  shown: string;
+}
+
+/** The report's changes, each path normalised the way the evidence compares reported paths. */
+function listedChanges(task: Task, document: ImplementationReport): ListedChange[] {
+  const views = repoViews(task);
+  const [own] = views;
+  if (own === undefined) throw new Error('a task has at least one repository');
+  return document.changes.map((change) => {
+    // submitReport refuses a repository outside the task before this runs; the task's own is the fallback.
+    const view = views.find((candidate) => reportsRepository(candidate, change.repository)) ?? own;
+    const relative = change.path.trim().replaceAll('\\', '/').replace(/^\.\//, '');
+    return { repoRoot: view.repoRoot, relative, shown: shownPath(view, relative) };
+  });
+}
+
+/** The listed changes that story paths name: by the path as the report gives it, or as the task shows it. */
+function changesNamedBy(listed: readonly ListedChange[], paths: readonly string[]): ListedChange[] {
+  const named = new Set(paths.map((file) => fileKey(file.trim())));
+  return listed.filter((change) => named.has(fileKey(change.relative)) || named.has(fileKey(change.shown)));
+}
+
+/**
+ * A change story held against what was recorded: the changed files no point names (listed in the
+ * report, or only seen by JERRY), and the points marked "nobody notices" whose files carry open
+ * findings. Facts for the reader; nothing here blocks a report.
+ */
+function storyCoverageOf(story: ChangeStory, listed: readonly ListedChange[], unreportedEdits: readonly string[], openFindings: readonly Finding[]): StoryCoverage {
+  const explained = new Set(changesNamedBy(listed, story.flatMap((point) => point.paths)).map((change) => fileKey(change.shown)));
+  const unexplained = new Map<string, string>();
+  for (const file of [...listed.map((change) => change.shown), ...unreportedEdits]) {
+    if (!explained.has(fileKey(file)) && !unexplained.has(fileKey(file))) unexplained.set(fileKey(file), file);
+  }
+  const located = (repoRoot: string, relative: string): string => `${rootKey(repoRoot)}\n${fileKey(relative)}`;
+  const mostSevereFirst = [...openFindings].sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
+  const cleanUpWithFindings = story
+    .filter((point) => point.audience === 'nobody')
+    .map((point) => {
+      const files = new Set(changesNamedBy(listed, point.paths).map((change) => located(change.repoRoot, change.relative)));
+      const findings = mostSevereFirst.filter((finding) => files.has(located(finding.repoRoot, finding.file))).map((finding) => `${finding.findingId} ${finding.severity} ${finding.title}`);
+      return { title: point.title, paths: [...point.paths], findings };
+    })
+    .filter((point) => point.findings.length > 0);
+  return { unexplained: [...unexplained.values()].sort(), cleanUpWithFindings };
+}
+
 async function insertSnapshot(trx: Transaction<JerrySchema>, task: Task, kind: SnapshotKind, prepared: PreparedSnapshot, at: string): Promise<void> {
   const snapshot = prepared.snapshot;
   await trx
@@ -2905,8 +2989,47 @@ async function insertFindingEvent(trx: Transaction<JerrySchema>, findingId: numb
   await trx.insertInto('finding_events').values({ finding_id: findingId, from_status: from, to_status: to, actor, reason, at }).execute();
 }
 
-function findingFromRow(row: Selectable<JerrySchema['findings']>): Finding {
+/** A reviewer's card as stored with its finding: the text, and who wrote it. */
+function reviewCardJson(card: FindingCardInput, role: ReviewerRole, independent: boolean): string {
+  return JSON.stringify({ ...card, reviewer: { role, independent } });
+}
+
+/**
+ * The reviewer's card stored with a finding. Null without one, and null when the stored text is
+ * not a valid card: a finding must stay readable whatever its card column holds.
+ */
+function storedCard(json: string | null): FindingCard | null {
+  if (json === null) return null;
+  let stored: unknown;
+  try {
+    stored = JSON.parse(json);
+  } catch {
+    // Not JSON: the finding is shown without a card.
+    return null;
+  }
+  if (typeof stored !== 'object' || stored === null) return null;
+  const card = findingCardSchema.safeParse({ ...stored, author: 'reviewer' });
+  return card.success ? card.data : null;
+}
+
+/**
+ * The card of a finding: the stored one (a reviewer wrote it), else the built-in rule's own text in
+ * the given language. Rule cards are attached when a finding is read and never written into rows.
+ */
+function cardOf(row: Selectable<JerrySchema['findings']>, language: QaLanguage): FindingCard | null {
+  const stored = storedCard(row.card_json);
+  if (stored !== null) return stored;
+  const fromRule = ruleCard(row.rule_id, language);
+  if (fromRule === undefined) return null;
+  // Checked like a stored card: a rule text outside the limits must not make its findings unreadable.
+  const card = findingCardSchema.safeParse({ ...fromRule, author: 'rule' });
+  return card.success ? card.data : null;
+}
+
+function findingFromRow(row: Selectable<JerrySchema['findings']>, language: QaLanguage): Finding {
+  const card = cardOf(row, language);
   return findingSchema.parse({
+    ...(card === null ? {} : { card }),
     findingId: `FND-${row.id}`,
     taskId: row.task_id,
     repoRoot: row.repo_root,

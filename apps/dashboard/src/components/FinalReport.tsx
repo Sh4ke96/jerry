@@ -3,10 +3,13 @@ import { EMOJI } from '@jerry/contracts/emoji';
 import { defineComponent, onMounted, ref } from 'vue';
 import { api } from '../api';
 import { formatTime } from '../format';
-import { ATTENTION, LIST } from '../lib/classes';
-import { finalReportReviewRequested } from '../settings';
-import { handleError } from '../state';
+import { ATTENTION, CHIP, LIST } from '../lib/classes';
+import { fill, humanText, labelLanguage } from '../lib/human-text';
+import { finalReportLanguage, finalReportReviewRequested, settingsLanguage } from '../settings';
+import { handleError, state } from '../state';
+import { ChangeStory } from './ChangeStory';
 import { Emoji, resultEmoji } from './Emoji';
+import { Section } from './Section';
 import { StatusBadge } from './StatusBadge';
 import { Skeleton } from './ui/skeleton';
 
@@ -45,6 +48,69 @@ export const FinalReportView = defineComponent({
       const link = safeArtifactLink(r.artifact.url);
       // An older Core sends no completion: no waiver to show.
       const waiver = r.completion?.waiver ?? null;
+      // An older Core, and a report without a change story, send no story and no review fixes: the
+      // report then renders as it always did.
+      const story = r.story ?? [];
+      const reviewFixes = r.reviewFixes ?? [];
+      const fixRounds = [...new Set(reviewFixes.map((fix) => fix.round))].sort((a, b) => a - b);
+      const language = labelLanguage(finalReportLanguage(r), story.length > 0 ? settingsLanguage(state.settings) : null);
+      const text = humanText(language).story;
+      const changes = (
+        <ul class={[LIST, 'text-xs']}>
+          {r.repositories.flatMap((repository) =>
+            repository.changes.map((change) => (
+              <li key={`${repository.repository}|${change.path}`}>
+                <code class="font-mono">{change.path}</code> <span class="text-muted-foreground">{change.kind}</span> {change.description}
+              </li>
+            )),
+          )}
+        </ul>
+      );
+      // The fixes the review led to, round by round. The labels are in the report's language; the
+      // fix plan's own words stay as Claude wrote them.
+      const fixes = reviewFixes.length > 0 && (
+        <div class="final-report__review-fixes grid gap-2">
+          <h4 class={HEADING} lang={language}>
+            <Emoji symbol={EMOJI.review} />
+            {fill(text.reviewFixes, { count: reviewFixes.length })}
+          </h4>
+          {story.length > 0 && (
+            <p class="text-muted-foreground text-xs" lang={language}>
+              {text.reviewFixesNote}
+            </p>
+          )}
+          {fixRounds.map((round) => (
+            <div key={round} class="grid gap-1.5" data-review-fix-round={round}>
+              <p class="text-muted-foreground text-xs font-medium" lang={language}>
+                {fill(text.reviewFixesRound, { round })}
+              </p>
+              <ul class={[LIST, 'list-disc pl-5']}>
+                {reviewFixes
+                  .filter((fix) => fix.round === round)
+                  .map((fix, index) => (
+                    <li key={index}>
+                      <div class="grid gap-1">
+                        <p class="[overflow-wrap:anywhere]">{fix.change}</p>
+                        <div class="flex flex-wrap gap-1">
+                          {fix.files.map((file) => (
+                            <code key={file} class={CHIP}>
+                              {file}
+                            </code>
+                          ))}
+                        </div>
+                        {fix.findings.length > 0 && (
+                          <p class="text-muted-foreground text-xs [overflow-wrap:anywhere]">
+                            <span lang={language}>{text.reviewFixesFindings}</span>: {fix.findings.join('; ')}
+                          </p>
+                        )}
+                      </div>
+                    </li>
+                  ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      );
       return (
         <section class="final-report grid gap-3 rounded-lg border p-4 text-sm">
           <h3 class="flex flex-wrap items-center gap-x-2 font-semibold">
@@ -76,20 +142,26 @@ export const FinalReportView = defineComponent({
             </div>
           )}
           <p>{r.goal}</p>
-          <h4 class={HEADING}>
-            <Emoji symbol={EMOJI.implementation} />
-            Changes ({r.diffSummary.files})
-          </h4>
-          <ul class={[LIST, 'text-xs']}>
-            {r.repositories.flatMap((repository) =>
-              repository.changes.map((change) => (
-                <li key={`${repository.repository}|${change.path}`}>
-                  <code class="font-mono">{change.path}</code> <span class="text-muted-foreground">{change.kind}</span> {change.description}
-                </li>
-              )),
-            )}
-          </ul>
+          {story.length > 0 && <ChangeStory story={story} coverage={r.storyCoverage ?? null} language={language} reportVersion={r.storyReportVersion ?? null} />}
+          {/* The fixes came after the report the story belongs to: said right under the story. */}
+          {story.length > 0 && fixes}
+          {story.length === 0 && (
+            <h4 class={HEADING}>
+              <Emoji symbol={EMOJI.implementation} />
+              Changes ({r.diffSummary.files})
+            </h4>
+          )}
+          {/* With a story the per-file list is the detail under it: folded, still found by the browser's search. */}
+          {story.length === 0 ? (
+            changes
+          ) : (
+            <Section class="final-report__changes border-b-0" title={`Changes (${r.diffSummary.files})`} emoji={EMOJI.implementation}>
+              {changes}
+            </Section>
+          )}
           {r.diffSummary.unreported.length > 0 && <p class={[ATTENTION, 'text-xs']}>Not in the report: {r.diffSummary.unreported.join(', ')}</p>}
+          {/* Without a story the file list leads, as it always did, and the fixes follow it. */}
+          {story.length === 0 && fixes}
           <h4 class={HEADING}>
             <Emoji symbol={EMOJI.tests} />
             Tests

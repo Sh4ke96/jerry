@@ -15,6 +15,19 @@ export const focusedOrSkipped: Rule = {
   title: 'Focused or skipped test',
   why: '`.only` silently skips every other test in the file; `.skip` hides a test that should run. Both make a green run lie.',
   fix: 'Remove `.only`; fix or delete a skipped test, or mark it with the reason and an issue.',
+  card: {
+    en: {
+      plain: 'Some automatic checks are switched off, so a passing run no longer means everything was checked.',
+      ifLeft: 'The checks report success while part of the program was not checked at all. A bug in that part reaches users although everything looked green.',
+      plainFix: 'The switch will be removed so that all checks run again; a check that has to stay off will carry the reason.',
+    },
+    pl: {
+      plain: 'Część automatycznych testów jest wyłączona, więc „wszystko przeszło” nie znaczy już, że wszystko sprawdzono.',
+      ifLeft: 'Testy zgłoszą sukces, choć część programu nie została w ogóle sprawdzona. Błąd z tej części trafi do użytkowników, mimo że wszystko świeciło się na zielono.',
+      plainFix: 'Wyłącznik zostanie usunięty, żeby znów działały wszystkie testy; test, który musi pozostać wyłączony, dostanie opis powodu.',
+    },
+  },
+  effort: 'small',
   examples: { language: 'typescript', testFile: true, positive: ["it.only('parses dates', () => {", "describe.skip('legacy', () => {", "fit('focused', () => {"], negative: ["it('parses dates', () => {", "it.skipIf(process.platform !== 'win32')('Windows only', () => {"] },
   exceptions: 'Conditional skips (`skipIf`, `runIf`) that state when they apply.',
   check: (context) =>
@@ -37,6 +50,19 @@ export const weakTestName: Rule = {
   title: 'Test name does not say what is checked',
   why: 'When "works" fails, nobody knows what broke; a good name is the first line of the bug report.',
   fix: "Name the behaviour and the condition: `it('rejects an expired token with 401')`.",
+  card: {
+    en: {
+      plain: 'An automatic check has a name that does not say what it checks.',
+      ifLeft: 'When this check fails one day, its name gives no hint what broke, so finding the cause takes longer.',
+      plainFix: 'The check will be named after the behaviour it checks and the situation, for example "rejects an expired login".',
+    },
+    pl: {
+      plain: 'Automatyczny test ma nazwę, z której nie wynika, co sprawdza.',
+      ifLeft: 'Gdy ten test kiedyś nie przejdzie, jego nazwa nie podpowie, co się zepsuło, więc szukanie przyczyny potrwa dłużej.',
+      plainFix: 'Test dostanie nazwę opisującą sprawdzane zachowanie i sytuację, na przykład „odrzuca wygasłe logowanie”.',
+    },
+  },
+  effort: 'small',
   examples: { language: 'typescript', testFile: true, positive: ["it('works', () => {", "test('test 1', async () => {"], negative: ["it('rejects an expired token with 401', () => {"] },
   exceptions: 'Names of three or more meaningful words.',
   check: (context) =>
@@ -59,6 +85,19 @@ export const testWithoutAssertion: Rule = {
   title: 'Test without an assertion',
   why: 'A test that asserts nothing passes whatever the code does; it gives false confidence.',
   fix: 'Assert the observable result (`expect(…)`), or the error it should throw.',
+  card: {
+    en: {
+      plain: 'An automatic check runs the code but never looks at whether the result is right.',
+      ifLeft: 'The check passes whatever the program does. It gives a false sense of safety: the feature can break completely and the checks stay green.',
+      plainFix: 'The check will compare the result with what is expected, or confirm that the right error appears.',
+    },
+    pl: {
+      plain: 'Automatyczny test uruchamia kod, ale nie sprawdza, czy wynik jest poprawny.',
+      ifLeft: 'Test przechodzi niezależnie od tego, co robi program. Daje złudne poczucie bezpieczeństwa: funkcja może przestać działać, a testy nadal będą zielone.',
+      plainFix: 'Test będzie porównywał wynik z oczekiwanym albo potwierdzał, że pojawia się właściwy błąd.',
+    },
+  },
+  effort: 'small',
   examples: { language: 'typescript', testFile: true, positive: ["it('saves the order', async () => {\n  await save(order);\n});"], negative: ["it('saves the order', async () => {\n  await save(order);\n  expect(store.size).toBe(1);\n});", "it('saves', () => helper(order));", "it('accepts the same input', () => {\n  expectEquivalent(guard, schema);\n});"] },
   exceptions: 'One-line tests that delegate to a helper, and tests calling a project helper that asserts (named expect…, check…, verify…, assert…).',
   check: (context) => {

@@ -1,9 +1,10 @@
 import type { DecisionConfirmation, FinalReport, ImplementationReportRecord, ProjectSummary, QaLanguage, ReviewMode, Settings, SettingsUpdateRequest, TaskSummary } from '@jerry/contracts';
+import { recordedLanguage } from './lib/human-text';
 
 /**
- * The workflow settings and the fields Core added with them (review mode, QA language, decision
- * confirmation). Read defensively: an older Core sends none of them, and the dashboard then behaves
- * as before.
+ * The workflow settings and the fields Core added with them (review mode, the language of reports
+ * and findings, decision confirmation). Read defensively: an older Core sends none of them, and the
+ * dashboard then behaves as before.
  */
 
 export type { DecisionConfirmation, QaLanguage, ReviewMode };
@@ -58,12 +59,25 @@ export function projectReviewMode(project: ProjectSummary): ReviewMode | null {
   return reviewMode((project as { effectiveReviewMode?: unknown }).effectiveReviewMode);
 }
 
-/** The language the QA scenarios were written in, when the report says so. */
+/**
+ * The language of the report's human text (change story, QA scenarios), when the report says so.
+ * The key keeps its first name: it began as the language of the QA scenarios only.
+ */
 export function reportQaLanguage(report: ImplementationReportRecord): QaLanguage | null {
-  for (const value of [(report as { qaLanguage?: unknown }).qaLanguage, (report.document as { qaLanguage?: unknown }).qaLanguage]) {
-    if (value === 'pl' || value === 'en') return value;
-  }
-  return null;
+  return recordedLanguage((report as { qaLanguage?: unknown }).qaLanguage) ?? recordedLanguage((report.document as { qaLanguage?: unknown }).qaLanguage);
+}
+
+/** The language of the final report's human text; null when the report it comes from recorded none. */
+export function finalReportLanguage(report: FinalReport): QaLanguage | null {
+  return recordedLanguage((report as { language?: unknown }).language);
+}
+
+/**
+ * The user's language for reports and findings (the `qaLanguage` setting); null until the settings
+ * are loaded and from a Core without them.
+ */
+export function settingsLanguage(settings: WorkflowSettings | null): QaLanguage | null {
+  return recordedLanguage((settings as { qaLanguage?: unknown } | null)?.qaLanguage);
 }
 
 /** Whether the review was requested, from the final report; null when it does not say. */

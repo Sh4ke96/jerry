@@ -5,6 +5,8 @@ import type { StateStore } from './state-store.js';
  * The final report of a task. Assembled only from what JERRY recorded:
  * the plan, the accepted implementation report and its evidence, the review, findings, observed
  * test runs, the final checks and the artifact decision. A draft until the task is DONE.
+ * Nothing is written when it is built: the change story, its coverage and the review fixes are read
+ * from the report and the review rounds as stored.
  */
 export async function buildFinalReport(store: StateStore, task: Task, now: Date = new Date()): Promise<FinalReport> {
   const [reports, transitions, checks, review, findings, testRuns, artifact] = await Promise.all([
@@ -46,6 +48,18 @@ export async function buildFinalReport(store: StateStore, task: Task, now: Date 
     ...(finalCheck?.conditions ?? []).filter((condition) => !condition.blocking && !condition.passed).map((condition) => condition.detail),
   ];
   const completion = task.state !== 'DONE' ? null : { kind: waiver === null ? ('passed' as const) : ('waived' as const), waiver };
+
+  // The change story belongs to the report the changes come from; review fixes came after it and
+  // are listed from the fix plans, never merged into the story.
+  const story = document?.story ?? [];
+  // Fix plans whose fixes went ahead: the user approved the plan, or the fixes were reported.
+  const reviewFixes: FinalReport['reviewFixes'] = [];
+  for (const round of review.rounds) {
+    if (round.fixPlan === null) continue;
+    const wentAhead = round.fixesSummary !== null || (await store.decisionOn(task.taskId, 'REVIEW_FIX', round.round)).decision?.decision === 'APPROVED';
+    if (!wentAhead) continue;
+    for (const item of round.fixPlan.items) reviewFixes.push({ round: round.round, change: item.change, files: [...item.files], findings: [...item.findings] });
+  }
 
   return {
     taskId: task.taskId,
@@ -125,5 +139,10 @@ export async function buildFinalReport(store: StateStore, task: Task, now: Date 
       evidence: (finalCheck?.conditions ?? []).map((condition) => ({ id: condition.id, blocking: condition.blocking, passed: condition.passed, detail: condition.detail })),
     },
     completion,
+    story,
+    storyReportVersion: report !== null && story.length > 0 ? report.version : null,
+    storyCoverage: story.length > 0 ? (evidence?.storyCoverage ?? null) : null,
+    language: document?.qaLanguage ?? null,
+    reviewFixes,
   };
 }

@@ -1,4 +1,4 @@
-import type { FindingSeverity } from '@jerry/contracts';
+import type { FindingSeverity, FixEffort, QaLanguage } from '@jerry/contracts';
 
 /**
  * The static rule engine's model. Pure: no file system, no processes. Core reads the
@@ -39,6 +39,13 @@ export interface RuleContext {
   comment(line: number): string | null;
 }
 
+/** A rule's plain-language text in one language (limits: HUMAN_TEXT_LIMITS in the contracts). */
+export interface RuleCardText {
+  plain: string;
+  ifLeft: string;
+  plainFix: string;
+}
+
 export interface Rule {
   id: string;
   version: string;
@@ -53,6 +60,14 @@ export interface Rule {
   title: string;
   why: string;
   fix: string;
+  /**
+   * The rule for a person who does not read code, per language of the human text: what is wrong in
+   * one sentence without jargon, what happens if it is left (a concrete scenario) and what will be
+   * changed. Shown next to title, why and fix, never instead of them.
+   */
+  card: Readonly<Record<QaLanguage, RuleCardText>>;
+  /** The rule's estimate of the work one fix takes. */
+  effort: FixEffort;
   /** Lines the rule must flag, and lines it must not (they are the rule's tests). */
   examples: { positive: readonly string[]; negative: readonly string[]; language: Language; testFile?: boolean };
   /** When the rule deliberately stays quiet. */

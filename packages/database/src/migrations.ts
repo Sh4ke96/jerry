@@ -777,4 +777,13 @@ export const MIGRATIONS: Readonly<Record<string, Migration>> = {
       await db.schema.alterTable('task_completion_checks').addColumn('waived_conditions_json', 'text').execute();
     },
   },
+
+  '0031_finding_cards': {
+    async up(db: Kysely<unknown>): Promise<void> {
+      // A review finding in plain language, as its reviewer wrote it ({ plain, ifLeft, plainFix,
+      // effort?, language, reviewer: { role, independent } } as JSON); null for findings stored
+      // before cards and for rule findings, whose card comes from the rule when the finding is read.
+      await db.schema.alterTable('findings').addColumn('card_json', 'text').execute();
+    },
+  },
 };

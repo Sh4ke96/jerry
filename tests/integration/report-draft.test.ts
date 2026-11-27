@@ -80,5 +80,22 @@ describe('implementation report draft (Core API)', () => {
     expect(draft.sources.deviations).toEqual([expect.objectContaining({ rule: 'monitor.out-of-scope', tool: 'Write' })]);
     expect(draft.fill.join(' ')).toContain('run the project checks again');
     expect(draft.fill.join(' ')).toContain('a description for each change without one (');
+    // The change story is asked for right after the summary, in the user's language, with where to read how.
+    expect(draft.fill[0]).toMatch(/^summary:/);
+    expect(draft.fill[1]).toMatch(/^story: 1–8 "before → after" points, one per behaviour that changed \(not per file\), in Polish \(qaLanguage pl\)/);
+    expect(draft.fill[1]).toContain('who notices each (audience)');
+    expect(draft.fill[1]).toContain('the files of changes[] it rests on (paths)');
+    expect(draft.fill[1]).toContain('story.md in the report skill');
+    expect(draft.fill.at(-1)).toBe('qaScenarios in Polish (qaLanguage pl)');
+    // The draft itself has no story: writing it is Claude's judgement, never prefilled.
+    expect(draft.draft).not.toHaveProperty('story');
+  });
+
+  it('names the story language the way the QA line does when the setting changes', async () => {
+    await store.updateSettings({ qaLanguage: 'en' }, new Date(), 'cli');
+    const draft = (await asCli('GET', `/api/v1/tasks/${taskId}/report-draft`)).json() as ReportDraft;
+    expect(draft.fill[1]).toContain('in English (qaLanguage en)');
+    expect(draft.fill.at(-1)).toBe('qaScenarios in English (qaLanguage en)');
+    await store.updateSettings({ qaLanguage: 'pl' }, new Date(), 'cli');
   });
 });

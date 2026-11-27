@@ -1,5 +1,5 @@
 import type { ReviewState, TaskSummary } from '@jerry/contracts';
-import { EMOJI, SEVERITY_EMOJI, STATE_EMOJI } from '@jerry/contracts/emoji';
+import { EMOJI, STATE_EMOJI } from '@jerry/contracts/emoji';
 import { STATE_LABELS } from '@jerry/workflow';
 import { ChevronDown } from '@lucide/vue';
 import { defineComponent, ref, watch, type PropType } from 'vue';
@@ -9,11 +9,11 @@ import { ATTENTION, CHIP } from '../lib/classes';
 import { lastActivity, nextStepText, REVIEW_STATES, taskRepositories, versionsText } from '../lib/tasks';
 import { cn } from '../lib/utils';
 import { linkTo, navigate, taskHref } from '../router';
-import { taskReviewRequested } from '../settings';
-import { handleError } from '../state';
+import { settingsLanguage, taskReviewRequested } from '../settings';
+import { handleError, state } from '../state';
 import { Emoji, resultEmoji } from './Emoji';
 import { Fact, Facts } from './Facts';
-import { StatusBadge } from './StatusBadge';
+import { SeverityBadge, StatusBadge } from './StatusBadge';
 import { effectiveReviewMode, TaskActions, TaskMenu } from './TaskActions';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
@@ -84,18 +84,21 @@ export function checksSummary(task: TaskSummary) {
   );
 }
 
-/** Open quality findings by severity, most urgent first. */
-export function findingsSummary(task: TaskSummary) {
+/**
+ * Open quality findings by severity, most urgent first. A tile keeps the compact codes ("1 P2") and
+ * says the severity word as the tooltip and the accessible name; where there is room (`compact`
+ * false) the word stands next to the code. The word follows the user's language setting.
+ */
+export function findingsSummary(task: TaskSummary, compact = true) {
   const counts = task.findings;
   if (counts === null || counts.open === 0) return <span class="text-muted-foreground">none open</span>;
+  const language = settingsLanguage(state.settings) ?? 'en';
   return (
     <div class="flex flex-wrap gap-1.5">
       {(['P1', 'P2', 'P3', 'P4'] as const)
         .filter((severity) => counts.bySeverity[severity] > 0)
         .map((severity) => (
-          <StatusBadge key={severity} tone={severity === 'P1' || severity === 'P2' ? 'deny' : 'warn'} emoji={SEVERITY_EMOJI[severity]}>
-            {counts.bySeverity[severity]} {severity}
-          </StatusBadge>
+          <SeverityBadge key={severity} severity={severity} count={counts.bySeverity[severity]} language={language} compact={compact} />
         ))}
     </div>
   );
@@ -205,7 +208,7 @@ export const TaskTile = defineComponent({
                 <TaskMenu task={task} />
                 <CollapsibleTrigger asChild>
                   <Button variant="ghost" size="icon-sm" aria-label={open.value ? `Fold ${task.taskId}` : `Unfold ${task.taskId}`} data-expand class="[&[data-state=open]>svg]:rotate-180">
-                    <ChevronDown class="transition-transform duration-200" />
+                    <ChevronDown class="transition-transform duration-200 motion-reduce:transition-none" />
                   </Button>
                 </CollapsibleTrigger>
               </div>

@@ -12,7 +12,8 @@ the repository, not what the plan intended.
 
 - Call `get_state`. The task must be in implementation (`approved`). If the user requested changes to an
   earlier report, the next action says what they asked for: make sure those changes are done first.
-- Note `preferences.qaLanguage` from `get_state` (`pl` when it is missing): the QA language the user chose.
+- Note `preferences.qaLanguage` from `get_state` (`pl` when it is missing): the language the user chose for
+  the report's human text (the change story and the QA scenarios).
 - Read the approved plan of the task (dashboard or your earlier context) for its scope, steps, tests and
   Definition of Done.
 
@@ -20,7 +21,7 @@ the repository, not what the plan intended.
 
 - Start from `draft_report` (`taskId`): JERRY's draft of the report from what it recorded (files changed
   since the plan was approved with their kind and, where the plan names them, a description; the latest
-  recorded run of each test command; the plan's commit subjects; the QA language; the deviations it recorded)
+  recorded run of each test command; the plan's commit subjects; `qaLanguage`; the deviations it recorded)
   and `fill`, the list of what you still write. Keep what it recorded unless the repository shows otherwise;
   you do not need to rebuild it by hand.
 - What changed: check the draft against `git status` and `git diff --stat` (read-only Git only; never stage
@@ -57,6 +58,7 @@ the repository, not what the plan intended.
 | Field | Content |
 |---|---|
 | `summary` | what was done, in a few sentences |
+| `story` | the change story: 1–8 "before → after" points, one per behaviour that changed, in the user's language: read [story.md](story.md) for their fields and limits before writing it |
 | `changes` | each file: `path` (repo-relative), `kind` (added / modified / deleted / renamed), `description`; `repository` only for a second repository |
 | `agents` | subagents and what each did, if any took part |
 | `skills` | skills that were required and whether you used them |
@@ -65,8 +67,14 @@ the repository, not what the plan intended.
 | `risks` | open findings and risks: `risk`, `severity` (low / medium / high / critical), `mitigation` |
 | `commitSubjects` | proposed subjects in the repository's convention (`git log --oneline -20`); the user commits |
 | `qaScenarios` | manual QA scenarios: read [qa-scenarios.md](qa-scenarios.md) for their fields and language before writing them |
-| `qaLanguage` | the language you wrote the QA scenarios in: `preferences.qaLanguage` from `get_state` (`pl` or `en`) |
+| `qaLanguage` | the language you wrote the report's human text in (change story and QA scenarios): `preferences.qaLanguage` from `get_state` (`pl` or `en`) |
 | `artifact` | leave empty: the optional Artifact is offered after DONE with `/jerry:artifact`, only if the user wants one |
+
+The story is your account of what changed for people, for a user who does not read code; the dashboard shows
+it first, as your account. It must rest on the changed files: every point names its files from `changes`, and
+JERRY refuses any other path, lists the changed files no point explains, and flags a "nobody notices" point
+whose files have open findings. It never replaces `changes`: every file stays listed there with its
+description.
 
 ## 4. Submit and hand over
 

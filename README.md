@@ -17,8 +17,8 @@ local dashboard. It never changes your code and never touches Git: you do all Gi
 | ⛔ **Hard rules, always enforced** | No Git command that changes anything, no writes inside `.git`, no tampering with JERRY's data or the settings that enable it, no reading JERRY's tokens, settings, database or logs, no approving its own work. These hold even when Core is down. |
 | 🔎 **Analysis before the plan** | Up to three read-only analysts (architecture, risk, quality) study the repository, as many as the kind of change needs, each on the model you pick; the plan cites their evidence. |
 | 🐞 **Continuous quality** | JERRY checks the lines Claude changed (naming, error handling, test quality, security) and tells Claude about new findings. |
-| 🔍 **Independent review, when you want it** | Three read-only reviewers check every changed file. It is optional by default: you ask for it when you accept a report, or make it required for all projects or one. Fixes need your approval, and the same reviewers check again. |
-| 📄 **Reports from facts** | Implementation and final reports are built from what JERRY recorded, not from what Claude says: real test results, deviations, risks, and QA scenarios in Polish or English (your setting). |
+| 🔍 **Independent review, when you want it** | Three read-only reviewers check every changed file. It is optional by default: you ask for it when you accept a report, or make it required for all projects or one. Fixes need your approval, and the same reviewers check again. Each finding reaches you as a decision card in plain language: what is wrong, what happens if it is left, what will be changed. |
+| 📄 **Reports from facts** | Implementation and final reports are built from what JERRY recorded, not from what Claude says: real test results, deviations, risks, and QA scenarios. They open with a change story in Polish or English (your setting): how it worked before, how it works now, and who notices. The story is Claude's account, bound to the changed files and accepted by you with the report; JERRY's own evidence stays next to it. |
 | 📊 **Evals** | Golden cases run as real Claude Code sessions in throwaway fixtures, compared with a baseline to catch regressions. |
 | 🎨 **Optional Artifact** | After a task is done, Claude can create a presentation or diagram in your claude.ai account, only if you say yes: switch it on (with its kind) when you approve the plan or later on the task page, or answer Claude's question while it plans. When the task is done, JERRY tells Claude to create it without asking again. |
 
@@ -45,6 +45,34 @@ files changed after the report), you can **Complete anyway** with your reason (`
 can, with the task ID typed; the checks stay marked as failed, and your reason and the waived blockers are recorded
 in the history and the final report. Blockers about your own decisions (the approved plan and report versions, the
 review) cannot be waived.
+
+### 🗣️ Reports and findings in plain language
+
+You do not have to read code to decide.
+
+- 📖 **Change story.** A report opens with up to 8 points, one per behaviour that changed: how it worked before,
+  how it works now, and who notices (a user of the product, an admin, an API client, a developer, or nobody). Each
+  point names the changed files it rests on. The story is **Claude's account** and is labelled as such: you accept
+  it together with the report, and the final report shows the story you accepted. JERRY binds it to the facts: it
+  refuses a point that names a file the report did not change, lists the changed files no point explains, and
+  flags a "nobody notices" point whose files have open findings. JERRY's own evidence stays next to the story: the
+  list of changed files (folded underneath), the check results and the recorded deviations.
+- 📇 **Decision cards.** Review findings and JERRY's own quality findings are shown as cards: what is wrong in one
+  plain sentence, what happens if it is left, what will be changed, and the effort as the card's author (the
+  reviewer or the rule) estimates it. The recommendation on a card is JERRY's own, computed from the severity:
+  *fix now* for P1, P2 and every security finding, *fix before the review can pass* for a P3 review finding, *can
+  wait* for the rest. Neither Claude nor a reviewer writes it, and no card recommends rejecting a finding:
+  dismissing one stays your decision. The code evidence is folded under the card.
+- 🚦 **Severity as a word.** The dashboard and `jerry findings show` put a word next to the code: Severe (P1),
+  Serious (P2), Moderate (P3), Minor (P4); in Polish: Bardzo poważne, Poważne, Umiarkowane, Drobne. P1–P4 stay the
+  values JERRY stores and Claude sees, and the review still passes only without an open P1–P3 review finding.
+- 🌐 **Your language.** The story, the cards, the QA scenarios and the labels around them follow one setting,
+  Polish (the default) or English: **⚙️ Settings** in the dashboard, or `jerry settings set qa.language pl|en`.
+  Paths, commands and code stay as they are, and the technical side of a finding (title, evidence, fix) stays in
+  English.
+- 🔄 **After updating JERRY**, update the plugin and Core together: run `jerry install` and restart Core
+  (`jerry core stop`, then `jerry core start`). An older Core accepts reports and reviews from the new plugin but
+  drops the story and the cards without an error.
 
 ---
 
@@ -96,7 +124,7 @@ Open the dashboard with `jerry ui`.
 | `/jerry:analyze` | 🔎 Runs the read-only analysts the change needs (up to three) and collects their evidence. |
 | `/jerry:plan` | 📋 Drafts the plan from the real repository and submits it for your approval. |
 | `/jerry:implement` | 🛠️ Implements the approved plan, alone or with up to three implementers on separate files. |
-| `/jerry:report` | 📄 Writes the implementation report with real check results for your acceptance. |
+| `/jerry:report` | 📄 Writes the implementation report for your acceptance: the change story in your language, real check results, QA scenarios. |
 | `/jerry:review` | 🔍 Runs the independent review with three reviewers, plans fixes, and re-reviews. |
 | `/jerry:commit-message` | ✍️ Proposes commit messages in your repository's style. You commit. |
 | `/jerry:artifact` | 🎨 Asks whether you want an Artifact for a finished task, and creates it only on yes. |
@@ -194,18 +222,18 @@ Core writes its heartbeat to `run\core-alive.json` every minute and removes it o
 | `jerry plan diff <id>` | What changed between plan versions. |
 | `jerry plan revise <id> --scope <glob>` | Create the next plan version with a new scope. |
 | `jerry approve <id> --stage plan\|implementation\|review-fix --version <n>` | ✅ Approve a plan, accept a report (`--review` / `--no-review`), or approve review fixes. 🔐 |
-| `jerry settings` / `settings set review.mode optional\|required [--project <path>]` / `settings set qa.language pl\|en` | ⚙️ Show or change JERRY's settings. `set` 🔐 |
+| `jerry settings` / `settings set review.mode optional\|required [--project <path>]` / `settings set qa.language pl\|en` | ⚙️ Show or change JERRY's settings. `qa.language` is the language of the human text in reports and findings: the change story, the finding cards and the QA scenarios. `set` 🔐 |
 | `jerry reject <id> --stage … --version <n> --comment "…"` | ❌ Reject, or ask for changes. 🔐 |
 
 ### 🔍 Quality, review and reports
 
 | Command | Purpose |
 |---|---|
-| `jerry findings` / `findings show <id>` | 🐞 Quality findings and their evidence. |
+| `jerry findings` / `findings show <id>` | 🐞 Quality findings and their evidence. `show` prints one as a decision card: the severity as a word next to its code, the plain sentence, what happens if it is left, what will be changed, the effort and JERRY's recommendation. |
 | `jerry findings set <id> <status>` | Accept, dismiss as false positive or won't fix, with a reason. 🔐 |
 | `jerry review show <id>` | Review rounds, coverage, reviewer independence, open findings. |
 | `jerry review skip <id>` | Waive the review, with a reason. 🔐 |
-| `jerry report <id>` | 📄 The final report of a task (a draft until it is done). |
+| `jerry report <id>` | 📄 The final report of a task (a draft until it is done). It opens with the change story you accepted with the implementation report. |
 | `jerry events` | The latest recorded session events. |
 
 ### 📁 Projects and repositories
@@ -287,9 +315,10 @@ everything else stays until you prune it, which is fine: JERRY's data is usually
   the background (after a confirmation: it starts real Claude Code sessions); its closable progress panel shows the
   output, can stop the run and opens the recorded run. It uses the CLI, plugin and cases that `jerry install` puts next
   to the installed Core; after updating from an older install, run `jerry install` once and restart Core;
-- **⚙️ Settings** (bottom of the sidebar): review optional or required, QA language (Polish or English), how decisions
-  are confirmed, Claude usage collection and the usage bar, theme; inside the Jerry app also its own settings (start
-  with Windows, notifications).
+- **⚙️ Settings** (bottom of the sidebar): review optional or required, the language of reports and findings (Polish
+  or English: the change story, the finding cards, the QA scenarios and their labels), how decisions are confirmed,
+  Claude usage collection and the usage bar, theme; inside the Jerry app also its own settings (start with Windows,
+  notifications).
 
 ✅ Decisions are one click by default: approving or rejecting a plan, accepting a report or requesting changes,
 approving or rejecting a fix plan, skipping the review, cancelling a task, adding or removing a project, deleting data,
@@ -336,6 +365,12 @@ it), your plan's 5-hour and weekly limits (account-wide), and this session's est
 Code computes it (not your bill on a Pro/Max plan; back to $0 after `/clear`). Parts Claude Code does not pass are
 left out.
 
+⏱️ Claude Code passes the limits only after the first answer of a session. Until then JERRY shows the last values it
+read in one of your projects, marked `~` (`5h ~23% · week ~41%`): they may have moved since, for example through
+the VS Code extension or another device. The first answer replaces them with live values. A window that has reset
+since it was read is left out. JERRY keeps only the two percentages with their reset and read times for this
+(`JERRY_HOME\run\statusline-limits.json`), and nothing while it is paused with `jerry core stop`.
+
 `jerry install` turns both on, after backing up `~/.claude/settings.json`. It writes only `statusLine` and a few
 `env` keys (`CLAUDE_CODE_ENABLE_TELEMETRY`, `OTEL_*`). If you already have your own status line, it keeps running
 next to JERRY's. If you have your own OpenTelemetry setup, JERRY leaves it alone and does not collect tokens.
@@ -361,9 +396,9 @@ percentages.
   it worked under a plan). Every occurrence is still recorded as a deviation, and you still see the line each time.
 - 📝 **Report drafts.** `/jerry:report` starts from `draft_report`: the files changed since the plan was
   approved (kind from Git, description from the plan where it names the file, out-of-scope files flagged), the
-  latest recorded run of each test command, the plan's commit subjects and the QA language, plus the deviations
-  JERRY recorded. Claude writes only the summary, missing descriptions, risks and QA scenarios, and runs the
-  checks again. Output tokens are the expensive ones.
+  latest recorded run of each test command, the plan's commit subjects and the report's language, plus the
+  deviations JERRY recorded. Claude writes only the summary, the change story, missing descriptions, risks and QA
+  scenarios, and runs the checks again. Output tokens are the expensive ones.
 - 🧾 **Models for routine skills.** `/jerry:commit-message` (Sonnet 5.5, low) and `/jerry:artifact` (Sonnet 5.5,
   medium) run on a smaller model by default; `/jerry:report` keeps the session's. Change them on each skill's page
   (a **Model** card). A skill's model lasts from the moment it starts to the end of that turn, so whatever Claude

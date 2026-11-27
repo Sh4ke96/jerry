@@ -68,6 +68,16 @@ function readLast(home: string): Record<string, unknown> {
   return JSON.parse(fs.readFileSync(jerryPaths(home).statuslineLastFile, 'utf8')) as Record<string, unknown>;
 }
 
+function readLimits(home: string): Record<string, unknown> {
+  return JSON.parse(fs.readFileSync(jerryPaths(home).statuslineLimitsFile, 'utf8')) as Record<string, unknown>;
+}
+
+/** rate_limits relative to the real clock (the built script uses it): the 5-hour window resets in an hour by default, or has reset already with a negative offset. */
+function rateLimits(fiveHourPct: number, weekPct: number, fiveHourResetsInSeconds = 3600): Record<string, unknown> {
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  return { five_hour: { used_percentage: fiveHourPct, resets_at: nowSeconds + fiveHourResetsInSeconds }, seven_day: { used_percentage: weekPct, resets_at: nowSeconds + 3 * 24 * 3600 } };
+}
+
 function spooled(home: string): Array<Record<string, unknown>> {
   const file = jerryPaths(home).usageSpoolFile;
   if (!fs.existsSync(file)) return [];
@@ -115,6 +125,7 @@ describe('status-line script (built bundle)', () => {
     expect(readLast(home)).toMatchObject({ entrypoint: 'cli', sessionId: 'session-1', version: '2.1.90', hasRateLimits: true, byEntrypoint: { cli: { hasRateLimits: true } } });
     expect(JSON.stringify(readLast(home))).not.toMatch(/pct|cost|fiveHour|sevenDay/i);
     expect(spooled(home)).toEqual([]);
+    expect(fs.existsSync(jerryPaths(home).statuslineLimitsFile)).toBe(false);
   });
 
   it('spools the snapshot when Core is not running (projects.json missing: every directory counts)', () => {
@@ -189,12 +200,71 @@ describe('status-line script (built bundle)', () => {
     expect(spooled(home)).toEqual([]);
   });
 
-  it('shows the window before the first API response as absent', () => {
+  it('shows the window before the first API response as absent while no limits were read yet', () => {
     const home = freshDir('home');
     writeProjectsFile(home, []);
     const result = runScript(home, payload(freshDir('repo'), { rate_limits: undefined, cost: { total_cost_usd: 0 } }), { CLAUDE_CODE_ENTRYPOINT: 'claude-vscode' });
     expect(result.stdout).toBe('🛡️ JERRY · Opus · $0.00\n');
     expect(readLast(home)).toMatchObject({ entrypoint: 'claude-vscode', hasRateLimits: false });
+  });
+
+  describe('the last known plan limits', () => {
+    /** A new session: Claude Code passes no limits before its first API response. */
+    const BEFORE_FIRST_RESPONSE = { session_id: 'session-2', rate_limits: undefined, cost: { total_cost_usd: 0 } };
+    let home: string;
+    let project: string;
+    beforeEach(() => {
+      home = freshDir('home');
+      project = freshDir('project');
+      writeProjectsFile(home, [project]);
+    });
+
+    it('shows the limits read in a project, marked "~", until Claude Code passes them again', () => {
+      expect(runScript(home, payload(project, { rate_limits: rateLimits(23, 41) })).stdout).toBe('🛡️ JERRY · Opus · 5h 23% · week 41% · $1.20\n');
+      const remembered = readLimits(home);
+      expect(remembered).toMatchObject({ fiveHour: { pct: 23 }, sevenDay: { pct: 41 } });
+      expect(JSON.stringify(remembered)).not.toMatch(/session|cwd|cost|model|tokens/i);
+
+      // The limits are account-wide: a new session shows them in the project and anywhere else.
+      for (const cwd of [project, freshDir('elsewhere')]) {
+        const result = runScript(home, payload(cwd, BEFORE_FIRST_RESPONSE));
+        expect(result.exitCode, cwd).toBe(0);
+        expect(result.stdout, cwd).toBe('🛡️ JERRY · Opus · 5h ~23% · week ~41% · $0.00\n');
+      }
+      // The sighting says what Claude Code passed, and still holds no usage numbers.
+      expect(readLast(home)).toMatchObject({ sessionId: 'session-2', hasRateLimits: false });
+      expect(JSON.stringify(readLast(home))).not.toMatch(/pct|cost|fiveHour|sevenDay/i);
+
+      // One window arrives: it replaces its remembered value, the other stays last known.
+      expect(runScript(home, payload(project, { rate_limits: { five_hour: { used_percentage: 30 } } })).stdout).toBe('🛡️ JERRY · Opus · 5h 30% · week ~41% · $1.20\n');
+      expect(runScript(home, payload(project, BEFORE_FIRST_RESPONSE), { JERRY_NO_EMOJI: '1' }).stdout).toBe('JERRY · Opus · 5h ~30% · week ~41% · $0.00\n');
+    });
+
+    it('remembers nothing outside the projects or while the user has paused JERRY', () => {
+      expect(runScript(home, payload(freshDir('elsewhere'), { rate_limits: rateLimits(23, 41) })).stdout).toBe('🛡️ JERRY · Opus · 5h 23% · week 41% · $1.20\n');
+      expect(fs.existsSync(jerryPaths(home).statuslineLimitsFile)).toBe(false);
+
+      fs.writeFileSync(jerryPaths(home).autostartDisabledFile, '');
+      expect(runScript(home, payload(project, { rate_limits: rateLimits(23, 41) })).exitCode).toBe(0);
+      expect(fs.existsSync(jerryPaths(home).statuslineLimitsFile)).toBe(false);
+      expect(runScript(home, payload(project, BEFORE_FIRST_RESPONSE)).stdout).toBe('🛡️ JERRY · Opus · $0.00\n');
+    });
+
+    it('leaves out a window that has reset since it was read', () => {
+      runScript(home, payload(project, { rate_limits: rateLimits(23, 41, -60) }));
+      expect(readLimits(home)).toMatchObject({ fiveHour: { pct: 23 }, sevenDay: { pct: 41 } });
+      expect(runScript(home, payload(project, BEFORE_FIRST_RESPONSE)).stdout).toBe('🛡️ JERRY · Opus · week ~41% · $0.00\n');
+    });
+
+    it('never fails on a limits file it cannot read, and replaces it at the next reading', () => {
+      fs.writeFileSync(jerryPaths(home).statuslineLimitsFile, '{ "fiveHour": ');
+      const unreadable = runScript(home, payload(project, BEFORE_FIRST_RESPONSE));
+      expect(unreadable.exitCode).toBe(0);
+      expect(unreadable.stdout).toBe('🛡️ JERRY · Opus · $0.00\n');
+
+      runScript(home, payload(project, { rate_limits: rateLimits(23, 41) }));
+      expect(runScript(home, payload(project, BEFORE_FIRST_RESPONSE)).stdout).toBe('🛡️ JERRY · Opus · 5h ~23% · week ~41% · $0.00\n');
+    });
   });
 
   describe('chaining the previous status line', () => {

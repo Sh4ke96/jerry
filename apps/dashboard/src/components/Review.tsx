@@ -1,13 +1,16 @@
 import type { ReviewState, TaskSummary } from '@jerry/contracts';
-import { EMOJI, SEVERITY_EMOJI } from '@jerry/contracts/emoji';
+import { EMOJI } from '@jerry/contracts/emoji';
 import { defineComponent, onMounted, ref, watch, type PropType } from 'vue';
 import { api } from '../api';
 import { formatTime } from '../format';
 import { ATTENTION, LIST } from '../lib/classes';
-import { decisionConfirmation } from '../settings';
+import { notFixedReasons } from '../lib/review';
+import { decisionConfirmation, settingsLanguage } from '../settings';
 import { handleError, perform, state as dashboard } from '../state';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Emoji } from './Emoji';
+import { FindingCard } from './FindingCard';
+import { FixPlanSummary } from './FixPlanSummary';
 import { StatusBadge } from './StatusBadge';
 import { Button } from './ui/button';
 
@@ -23,7 +26,8 @@ type Decision = 'approve-fixes' | 'reject-fixes' | 'waive';
 
 /**
  * The independent review of a task: rounds, the three reviewers, coverage of the
- * changed files, independence, the fix plan and the user's decisions on it.
+ * changed files, independence, the open findings as decision cards, the fix plan and
+ * the user's decisions on it.
  */
 export const ReviewPanel = defineComponent({
   name: 'ReviewPanel',
@@ -68,6 +72,7 @@ export const ReviewPanel = defineComponent({
       const round = state.rounds.at(-1)!;
       const waiting = props.task.state === 'WAIT_REVIEW_FIX_APPROVAL' && round.fixPlan !== null;
       const canWaive = ['CODE_REVIEW', 'REVIEW_REPORT', 'WAIT_REVIEW_FIX_APPROVAL', 'REVERIFICATION'].includes(props.task.state);
+      const leftByClaude = notFixedReasons(state);
       return (
         <section class="review grid gap-3 rounded-lg border p-4 text-sm">
           <h3 class="flex flex-wrap items-center gap-x-2 gap-y-1 font-semibold">
@@ -115,17 +120,10 @@ export const ReviewPanel = defineComponent({
             </p>
           )}
           {state.openFindings.length > 0 && (
-            <ul class={LIST}>
+            <ul class="review__findings grid gap-3">
               {state.openFindings.map((finding) => (
-                <li key={finding.findingId} class="flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <StatusBadge tone={finding.severity === 'P1' || finding.severity === 'P2' ? 'deny' : 'warn'} emoji={SEVERITY_EMOJI[finding.severity]}>
-                    {finding.severity}
-                  </StatusBadge>{' '}
-                  {finding.title}{' '}
-                  <code class="font-mono text-xs">
-                    {finding.file}:{finding.lineStart}
-                  </code>{' '}
-                  <span class="text-muted-foreground text-xs">{finding.findingId}</span>
+                <li key={finding.findingId}>
+                  <FindingCard finding={finding} notFixedReason={leftByClaude.get(finding.findingId) ?? null} />
                 </li>
               ))}
             </ul>
@@ -190,11 +188,10 @@ export const ReviewPanel = defineComponent({
               onConfirm={decide}
               onCancel={() => (pending.value = null)}
             >
-              {pending.value === 'waive' ? (
-                <p>The final checks run next; open review findings and gaps are recorded as limitations.</p>
-              ) : (
-                <p>The fixes may only change: {round.fixPlan?.items.flatMap((item) => item.files).join(', ')}</p>
-              )}
+              {pending.value === 'waive' && <p>The final checks run next; open review findings and gaps are recorded as limitations.</p>}
+              {/* What the user decides on: each finding in plain words, with the change that answers it or Claude's reason for leaving it. */}
+              {pending.value !== 'waive' && round.fixPlan !== null && <FixPlanSummary plan={round.fixPlan} findings={state.openFindings} language={settingsLanguage(dashboard.settings) ?? 'en'} />}
+              {pending.value !== 'waive' && <p>The fixes may only change: {round.fixPlan?.items.flatMap((item) => item.files).join(', ')}</p>}
             </ConfirmDialog>
           )}
         </section>

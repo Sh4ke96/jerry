@@ -69,7 +69,7 @@ export const Settings = defineComponent({
               Settings are not available
             </AlertTitle>
             <AlertDescription>
-              <p>This JERRY Core does not offer workflow settings yet. Update JERRY and restart Core to choose the review mode and the QA language.</p>
+              <p>This JERRY Core does not offer workflow settings yet. Update JERRY and restart Core to choose the review mode and the language of reports and findings.</p>
             </AlertDescription>
           </Alert>
         );
@@ -92,16 +92,19 @@ export const Settings = defineComponent({
             <p class="text-muted-foreground text-xs">A project can override this on its page. Tasks already in review can always be finished with Skip review.</p>
           </div>
           <div class="grid gap-2">
-            <Label>Language of QA scenarios</Label>
+            <Label>Language of reports and findings</Label>
             <Segmented
-              label="Language of QA scenarios"
+              label="Language of reports and findings"
               class="settings-qa"
               options={QA_OPTIONS}
               modelValue={settings.qaLanguage}
               disabled={saving.value}
-              onUpdate:modelValue={(value: string) => void save({ qaLanguage: value as QaLanguage }, `Saved: QA scenarios are written in ${QA_LANGUAGE_LABEL[value as QaLanguage]}.`)}
+              onUpdate:modelValue={(value: string) => void save({ qaLanguage: value as QaLanguage }, `Saved: reports and findings are written in ${QA_LANGUAGE_LABEL[value as QaLanguage]}.`)}
             />
-            <p class="text-muted-foreground text-sm">Claude writes the manual QA scenarios of /jerry:report in this language; the report records which one it used.</p>
+            <p class="text-muted-foreground text-sm">
+              The text written for you is in this language: the change story of a report, the finding cards of reviewers and rules, and the manual QA scenarios. The labels around it follow; each report and card records the language it was written in.
+            </p>
+            <p class="text-muted-foreground text-xs">Earlier reports and review findings stay as they were written. The rest of the dashboard stays in English.</p>
           </div>
           <div class="settings-confirmation grid gap-2">
             <div class="flex items-center gap-3">

@@ -39,6 +39,10 @@ describe('independent code review (bundled bridge + MCP + Core)', () => {
     gaps: [],
   });
   const blankNames = { title: 'Blank names produce an odd greeting', severity: 'P2' as const, confidence: 0.8, file: 'src/greeting/greet.ts', line: 1, evidence: 'return `Hello, ${name}!`', whyItMatters: 'Users see "Hello, !"', suggestedFix: 'Fall back to "Hello!" for blank input' };
+  /** The same finding for the user, who does not read code: each reviewer tells it in its own words. */
+  const correctnessCard = { plain: 'Puste imię daje urwane powitanie.', ifLeft: 'Klient, który nie poda imienia, zobaczy „Hello, !”.', plainFix: 'Dla pustego imienia pokażemy samo „Hello!”.', effort: 'small' as const, language: 'pl' as const };
+  const securityCard = { plain: 'Powitanie przyjmuje dowolny tekst zamiast imienia.', ifLeft: 'Ktoś wklei w pole imienia długi tekst i zobaczy go w powitaniu.', plainFix: 'Imię zostanie przycięte, a puste zastąpione samym „Hello!”.', effort: 'medium' as const, language: 'pl' as const };
+  const cardTexts = [correctnessCard, securityCard].flatMap((card) => [card.plain, card.ifLeft, card.plainFix]);
   /** A reviewer subagent submits through MCP; the hook saw its tool call, which ties the review to it. */
   const asSubagent = async (agentId: string, role: ReviewSubmission['role'], body: ReviewSubmission) => {
     hook({ hook_event_name: 'SubagentStart', agent_id: agentId, agent_type: `jerry:${role}` });
@@ -61,7 +65,13 @@ describe('independent code review (bundled bridge + MCP + Core)', () => {
       commitSubjects: ['feat(greeting): add greet helper'],
       artifact: { decision: 'not-asked' },
       definitionOfDone: { passed: true, items: ['greet implemented', 'unit tests pass'] },
+      // The report had no change story; the fix the user approved in round 1 is listed from its fix plan.
+      story: [],
+      storyReportVersion: null,
+      storyCoverage: null,
+      reviewFixes: [{ round: 1, change: 'Fall back to "Hello!"', files: ['src/greeting/greet.ts'], findings: [expect.stringMatching(/^FND-\d+$/)] }],
     });
+    for (const text of cardTexts) expect(report.text).not.toContain(text);
     expect((report.structured['repositories'] as Array<{ changes: Array<{ path: string }> }>)[0]!.changes.map((change) => change.path)).toEqual(['src/greeting/greet.ts']);
 
     // Only claude.ai Artifact links are recorded; a decision needs no Artifact when the user declined.
@@ -130,7 +140,16 @@ describe('independent code review (bundled bridge + MCP + Core)', () => {
   });
 
   it('records three reviews, merges the same finding, and tracks coverage and independence', async () => {
-    expect((await asSubagent('rev-c', 'jerry-correctness-reviewer', submission('jerry-correctness-reviewer', [blankNames]))).isError).toBe(false);
+    const withoutCard = await asSubagent('rev-c', 'jerry-correctness-reviewer', submission('jerry-correctness-reviewer', [blankNames]));
+    expect(withoutCard.isError).toBe(false);
+    // A finding without a card is saved all the same; the reviewer is told, as information.
+    expect(withoutCard.structured).toMatchObject({ saved: true, round: 1, findingsWithoutCard: 1, cards: expect.stringContaining('1 of 1 finding(s) have no card') });
+    expect((await review()).openFindings[0]?.card).toBeUndefined();
+    // The reviewer submits again with the card (a resubmission replaces its earlier one): still one finding.
+    const withCard = await asSubagent('rev-c', 'jerry-correctness-reviewer', submission('jerry-correctness-reviewer', [{ ...blankNames, card: correctnessCard }]));
+    expect(withCard.isError, withCard.text).toBe(false);
+    expect(withCard.structured).not.toHaveProperty('findingsWithoutCard');
+    expect((await review()).openFindings.map((finding) => finding.card)).toEqual([{ ...correctnessCard, author: 'reviewer', reviewer: { role: 'jerry-correctness-reviewer', independent: true } }]);
     // A reviewer that writes is warned (it is read-only).
     // (README.md is outside the scope, so these attempts do not change the reviewed code.)
     const readme = path.join(repo, 'README.md');
@@ -139,7 +158,7 @@ describe('independent code review (bundled bridge + MCP + Core)', () => {
     const warned = hook({ hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: readme }, tool_use_id: 'toolu_revwrite2', agent_id: 'rev-s' });
     expect(write.exitCode).toBe(0);
     expect(warned.stdout).toContain('monitor.read-only-agent-write');
-    const security = await asSubagent('rev-s', 'jerry-security-reviewer', submission('jerry-security-reviewer', [{ ...blankNames, severity: 'P1', title: 'blank names produce an odd  greeting' }]));
+    const security = await asSubagent('rev-s', 'jerry-security-reviewer', submission('jerry-security-reviewer', [{ ...blankNames, severity: 'P1', title: 'blank names produce an odd  greeting', card: securityCard }]));
     expect(security.structured).toMatchObject({ round: 1, independence: expect.stringContaining('also made') });
     expect((await detail()).state).toBe('CODE_REVIEW');
 
@@ -152,6 +171,17 @@ describe('independent code review (bundled bridge + MCP + Core)', () => {
     expect((await detail()).state).toBe('REVIEW_REPORT');
     expect(state.openFindings).toHaveLength(1);
     expect(state.openFindings[0]).toMatchObject({ source: 'review', severity: 'P1', file: 'src/greeting/greet.ts', status: 'OPEN' });
+    // Two reviewers, two cards, one finding: the card of the more severe report stands, with who wrote it
+    // and that JERRY did not see that reviewer as independent. The title is the one first reported.
+    expect(state.openFindings[0]).toMatchObject({ title: 'Blank names produce an odd greeting', card: { ...securityCard, author: 'reviewer', reviewer: { role: 'jerry-security-reviewer', independent: false } } });
+
+    // Claude gets the technical line of each finding and the language for the cards, never a card's text.
+    const asked = await mcp.call('get_review', { taskId });
+    expect(asked.isError, asked.text).toBe(false);
+    expect(asked.structured['openFindings']).toEqual([expect.stringMatching(/^FND-\d+ P1 src\/greeting\/greet\.ts:1 Blank names produce an odd greeting → Fall back to "Hello!" for blank input$/)]);
+    expect(asked.structured['cardLanguage']).toMatchObject({ qaLanguage: 'pl', name: 'Polish' });
+    expect(asked.text).not.toContain('"card"');
+    for (const text of cardTexts) expect(asked.text).not.toContain(text);
     const round = state.rounds[0]!;
     expect(round.completedAt).not.toBeNull();
     expect(round.submissions.map((entry) => `${entry.role}:${entry.independent}`)).toEqual(['jerry-correctness-reviewer:true', 'jerry-security-reviewer:false', 'jerry-design-reviewer:false']);
@@ -185,6 +215,8 @@ describe('independent code review (bundled bridge + MCP + Core)', () => {
     const fixEdit = hook({ hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: greet }, tool_use_id: 'toolu_fix' }).stdout;
     expect(fixEdit).not.toContain('systemMessage');
     expect(fixEdit).toContain('Blank names produce an odd greeting');
+    // The reminder is the technical line; the card stays with the user.
+    for (const text of cardTexts) expect(fixEdit).not.toContain(text);
     const fixed = await mcp.call('report_fixes', { taskId, summary: 'Blank names fall back to "Hello!".' });
     expect(fixed.structured).toMatchObject({ reviewRound: 2, filesToReview: ['src/greeting/greet.ts'] });
     expect((await detail()).state).toBe('REVERIFICATION');

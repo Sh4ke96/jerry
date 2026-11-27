@@ -1531,7 +1531,8 @@ const NO_ACTIVITY = { activity: { sessionCount: 0, lastSessionId: null, lastActi
 
 /**
  * Findings Claude has not heard about yet, for the tasks in implementation this session works on.
- * Compact on purpose: it goes into Claude's context with a tool call.
+ * Compact on purpose: it goes into Claude's context with a tool call. Each line is built from the
+ * technical fields only; a finding's plain-language card is for the user and never goes out here.
  */
 async function qualityFeedback(store: StateStore, sessionId: string, now: Date): Promise<string | null> {
   const working = new Set(store.snapshot().tasks.filter((task) => WORK_STATES.has(task.state)).map((task) => task.taskId));

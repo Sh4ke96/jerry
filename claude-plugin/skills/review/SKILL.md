@@ -41,6 +41,9 @@ review.
   Run a reviewer JERRY did not ask for only when the user asks for a full review.
 - Give each the task ID and tell it to submit with `submit_review`. Do not tell them what to find, and
   do not review the code yourself in their place.
+- Each reviewer writes a `card` with every finding, for the user, in the user's language (`get_review` names
+  it): what is wrong in one plain sentence, what happens if it is left, what will be changed, and its estimate
+  of the effort. The finding's title, evidence and fix stay technical and in English.
 - When the reviewers the round expects have reported, JERRY closes the round. If one failed, run it once more.
   If it fails again, `finish_review` closes the round, and the missing reviewer stays visible as a gap.
 
@@ -51,6 +54,12 @@ review.
   - otherwise: the open findings, coverage gaps and independence notes.
 - Check each finding in the code before planning a fix. If you think one is wrong, say so to the user; only
   the user dismisses findings (dashboard or `jerry findings set`).
+- The user reads each finding as a decision card: the reviewer's card and JERRY's recommendation (fix now, fix
+  before the review can pass, or can wait). JERRY computes the recommendation from the severity; nobody writes
+  it, and a card never says a finding should be rejected.
+- When you tell the user about findings or a fix plan, lead with what is wrong in plain words, in the user's
+  language: the card's plain sentence from the reviewer's summary (JERRY's tools do not return card text), then
+  the finding ID and severity. Do not lead with the technical titles.
 
 ## 3. Plan the fixes
 
@@ -75,6 +84,9 @@ review.
   (`list_findings` → `tests.run`).
 - Report them with `report_fixes`. JERRY starts the next round for the same reviewers. Go back
   to step 1.
+- A finding reported again keeps exactly its title: JERRY tells findings apart by file and title, so a
+  re-worded or translated title would open a new finding and close the real one as fixed. Never ask a reviewer
+  to rename or translate one.
 - After three rounds JERRY stops the automatic loop: tell the user. They waive the review, dismiss findings,
   or send the work back.
 

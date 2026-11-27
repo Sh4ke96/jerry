@@ -86,6 +86,21 @@ describe("JERRY's status-line segment", () => {
     expect(parseStatusInput(payload({ effort: { level: 'ludicrous' } }), null, NOW)).not.toHaveProperty('effort');
     expect(formatSegment(null, true)).toBe('🛡️ JERRY');
   });
+
+  it('shows the last known value of a window Claude Code did not pass, marked "~"', () => {
+    const lastKnown = { fiveHour: { pct: 23.4, resetsAt: null }, sevenDay: { pct: 41.2, resetsAt: '2026-11-12T00:00:00.000Z' } };
+    const beforeFirstResponse = parseStatusInput(payload({ rate_limits: undefined, cost: { total_cost_usd: 0 } }), 'cli', NOW);
+    expect(formatSegment(beforeFirstResponse, true, lastKnown)).toBe('🛡️ JERRY · Opus · high · 5h ~23% · week ~41% · $0.00');
+    expect(formatSegment(beforeFirstResponse, false, { sevenDay: lastKnown.sevenDay })).toBe('JERRY · Opus · high · week ~41% · $0.00');
+    expect(formatSegment(beforeFirstResponse, false, {})).toBe('JERRY · Opus · high · $0.00');
+  });
+
+  it('prefers what Claude Code passed over the last known value, window by window', () => {
+    const lastKnown = { fiveHour: { pct: 90, resetsAt: null }, sevenDay: { pct: 80, resetsAt: null } };
+    expect(formatSegment(parseStatusInput(payload(), null, NOW), false, lastKnown)).toBe('JERRY · Opus · high · 5h 23% · week 41% · $1.20');
+    const onlyFiveHour = parseStatusInput(payload({ rate_limits: { five_hour: { used_percentage: 23.4 } } }), null, NOW);
+    expect(formatSegment(onlyFiveHour, false, lastKnown)).toBe('JERRY · Opus · high · 5h 23% · week ~80% · $1.20');
+  });
 });
 
 describe('the shell for a chained status line on Windows', () => {

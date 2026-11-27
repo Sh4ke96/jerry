@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ReportDraft, Task } from '@jerry/contracts';
+import { HUMAN_TEXT_LIMITS, type ReportDraft, type Task } from '@jerry/contracts';
 import type { StateStore } from './state-store.js';
 
 /**
@@ -60,13 +60,16 @@ export async function buildReportDraft(store: StateStore, task: Task): Promise<R
     .limit(20)
     .execute();
 
+  const language = store.settings().qaLanguage;
+  const languageName = language === 'en' ? 'English' : 'Polish';
   const fill = [
     'summary: what was done, in a few sentences',
+    `story: 1–${HUMAN_TEXT_LIMITS.storyPoints} "before → after" points, one per behaviour that changed (not per file), in ${languageName} (qaLanguage ${language}), for a reader who does not read code: who notices each (audience) and the files of changes[] it rests on (paths). The user reads it first; see story.md in the report skill`,
     ...(changes.some((change) => change.description === '') ? [`a description for each change without one (${changes.filter((change) => change.description === '').length})`] : []),
     'checks: run the project checks again (test, build, lint, typecheck) and replace or add their real results; a check you did not run is NOT_RUN with the reason',
     'planDeviations: explain each recorded deviation that belongs to this task, and any step done differently',
     'risks: open findings and risks',
-    `qaScenarios in ${store.settings().qaLanguage === 'en' ? 'English' : 'Polish'} (qaLanguage ${store.settings().qaLanguage})`,
+    `qaScenarios in ${languageName} (qaLanguage ${language})`,
   ];
 
   return {

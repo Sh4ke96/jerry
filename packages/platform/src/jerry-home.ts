@@ -60,6 +60,11 @@ export interface JerryPaths {
   statuslineConfigFile: string;
   /** What the status-line script saw last (no usage numbers), for "jerry statusline status". */
   statuslineLastFile: string;
+  /**
+   * The plan limits the status-line script read last (percent, reset time and read time per
+   * window), shown until Claude Code passes them in a new session. No session, path or cost.
+   */
+  statuslineLimitsFile: string;
   /** Usage snapshots the status-line script could not deliver to Core; drained by Core. */
   usageSpoolFile: string;
   /** The telemetry key Claude Code sends with its metrics, and the settings env keys JERRY set. */
@@ -101,6 +106,7 @@ export function jerryPaths(home: string): JerryPaths {
     runtimeStatuslineFile: path.join(runtimeDir, 'statusline', 'statusline.mjs'),
     statuslineConfigFile: path.join(configDir, 'statusline.json'),
     statuslineLastFile: path.join(runDir, 'statusline-last.json'),
+    statuslineLimitsFile: path.join(runDir, 'statusline-limits.json'),
     usageSpoolFile: path.join(home, 'spool', 'usage.jsonl'),
     telemetryConfigFile: path.join(configDir, 'telemetry.json'),
     telemetryLastFile: path.join(runDir, 'telemetry-last.json'),

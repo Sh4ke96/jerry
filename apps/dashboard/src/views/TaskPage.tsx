@@ -383,7 +383,8 @@ export const TaskPage = defineComponent({
                 {current.reportDecision !== null && current.reportDecision.comment !== '' && <span class="text-muted-foreground"> · {current.reportDecision.comment}</span>}
               </Fact>
             )}
-            <Fact label="Findings">{findingsSummary(current)}</Fact>
+            {/* The task page has room for the severity word next to its code. */}
+            <Fact label="Findings">{findingsSummary(current, false)}</Fact>
             {review !== null && <Fact label="Review">{review}</Fact>}
             {artifactFact(current)}
           </Facts>

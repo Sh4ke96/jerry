@@ -1,10 +1,11 @@
 import path from 'node:path';
 import readline from 'node:readline/promises';
-import { approvalRecordSchema, type CompletionCheck, finalChecksRerunSchema, finalReportSchema, planSchema, REVIEWER_ROLES, reviewStateSchema, type ReviewState, taskDetailSchema, taskSchema, taskWithDecisionSchema, WAIVABLE_FINAL_CHECK_CONDITIONS, workflowTransitionSchema, type ApprovalRecord, type ImplementationReportRecord, type Task, type TaskDetail } from '@jerry/contracts';
+import { approvalRecordSchema, type CompletionCheck, finalChecksRerunSchema, finalReportSchema, planSchema, REVIEWER_ROLES, reviewStateSchema, type ReviewState, taskDetailSchema, taskSchema, taskWithDecisionSchema, WAIVABLE_FINAL_CHECK_CONDITIONS, workflowTransitionSchema, type ApprovalRecord, type ImplementationReportRecord, type QaLanguage, type StoryAudience, type StoryCoverage, type StoryPoint, type Task, type TaskDetail } from '@jerry/contracts';
 import { readCoreRuntimeInfoForUser, requestCore, resolveJerryHome } from '@jerry/platform';
 import { diffPlans, isEmptyDiff, isTerminal, STATE_LABELS } from '@jerry/workflow';
 import { z } from 'zod';
 import { flag, mark, resultMark, severityMark, stateMark } from './emoji.js';
+import { printable } from './printable.js';
 import { confirmDecision, currentDecisionConfirmation } from './settings-commands.js';
 
 async function callCore(method: 'GET' | 'POST', apiPath: string, body?: unknown): Promise<unknown> {
@@ -90,9 +91,18 @@ export async function showFinalReport(taskId: string, options: { json: boolean }
     console.log(JSON.stringify(report, null, 2));
     return;
   }
-  const out = (text = ''): void => console.log(text);
+  // The report carries text a model wrote (story, descriptions, titles): no line goes out raw.
+  const out = (text = ''): void => console.log(printable(text));
   out(mark('report', `${report.taskId}  ${report.title}  — final report${report.status === 'draft' ? ' (DRAFT: the task is not DONE yet)' : ` (DONE ${report.completedAt})`}`));
   out(`Goal: ${report.goal}`);
+  if (report.story.length > 0) {
+    out(`\n${mark('report', `What changed (the change story of report v${report.storyReportVersion ?? '?'}, as Claude wrote it${report.language === null ? '' : ` in ${LANGUAGE_NAMES[report.language]}`})`)}`);
+    for (const line of storyLines(report.story, report.storyCoverage, '  ')) out(line);
+    if (report.reviewFixes.length > 0) {
+      out('  Review fixes made after this story (from the fix plans you approved):');
+      for (const fix of report.reviewFixes) out(`    round ${fix.round}: ${fix.change}  (${fix.files.join(', ')}; answers ${fix.findings.join(', ')})`);
+    }
+  }
   out(`\n${mark('implementation', 'Changes')}`);
   for (const repository of report.repositories) {
     out(`  ${repository.repository}`);
@@ -489,34 +499,74 @@ export async function completeTask(taskId: string, options: { reason?: string })
   }
 }
 
-/** The report as the user reviews it in a terminal: claims next to what JERRY recorded. */
+const LANGUAGE_NAMES: Readonly<Record<QaLanguage, string>> = { pl: 'Polish', en: 'English' };
+
+/** Who notices a change, in the CLI's own words (the story itself stays in the user's language). */
+const AUDIENCE_WORDS: Readonly<Record<StoryAudience, string>> = {
+  'end-user': 'end users',
+  admin: 'administrators',
+  'api-client': 'API clients',
+  developer: 'developers',
+  nobody: 'nobody (no visible effect)',
+};
+
+/**
+ * The change story as a terminal shows it: per point the title, before → after, who notices it and
+ * the files it rests on; then what JERRY found when it held the story against the recorded changes
+ * (files no point explains, and "nobody notices" points whose files carry open findings).
+ */
+function storyLines(story: readonly StoryPoint[], coverage: StoryCoverage | null | undefined, indent: string): string[] {
+  const lines: string[] = [];
+  story.forEach((point, index) => {
+    const who = point.audienceNote === undefined || point.audienceNote === '' ? '' : ` (${point.audienceNote})`;
+    lines.push(`${indent}${index + 1}. ${point.title}`);
+    lines.push(`${indent}   before:  ${point.before}`);
+    lines.push(`${indent}   → after: ${point.after}`);
+    lines.push(`${indent}   who notices: ${AUDIENCE_WORDS[point.audience]}${who}`);
+    lines.push(`${indent}   files: ${point.paths.join(', ')}`);
+  });
+  if (coverage == null) return lines;
+  if (coverage.unexplained.length > 0) lines.push(`${indent}${flag(`changed files no point of the story explains: ${coverage.unexplained.join(', ')}`)}`);
+  for (const point of coverage.cleanUpWithFindings) {
+    lines.push(`${indent}${flag(`"${point.title}" says nobody notices it, but its files have open findings: ${point.findings.join('; ')}`)}`);
+  }
+  return lines;
+}
+
+/** The report as the user reviews it in a terminal: the change story first, then claims next to what JERRY recorded. */
 function printReport(report: ImplementationReportRecord): void {
   const { document, evidence } = report;
-  console.log(`  report:  v${report.version} for plan v${report.planVersion}  ${report.contentHash}  (${report.createdAt})`);
-  console.log(`  summary: ${document.summary}`);
-  console.log(`  changes: ${document.changes.length} file(s)`);
-  for (const change of document.changes) console.log(`    ${change.kind.padEnd(8)} ${change.repository === '' ? '' : `${change.repository}: `}${change.path}  ${change.description}`);
-  console.log('  checks:');
-  for (const check of document.checks) console.log(`    ${resultMark(check.result, check.result.padEnd(7))} ${check.kind.padEnd(9)} ${check.command}${check.details === '' ? '' : `  (${check.details})`}`);
+  // The report is text a model wrote (story, summary, descriptions, titles): no line goes out raw.
+  const out = (text: string): void => console.log(printable(text));
+  out(`  report:  v${report.version} for plan v${report.planVersion}  ${report.contentHash}  (${report.createdAt})`);
+  if (document.story !== undefined) {
+    out(`  what changed (the change story, as Claude wrote it${document.qaLanguage === undefined ? '' : ` in ${LANGUAGE_NAMES[document.qaLanguage]}`}):`);
+    for (const line of storyLines(document.story, evidence.storyCoverage, '    ')) out(line);
+  }
+  out(`  summary: ${document.summary}`);
+  out(`  changes: ${document.changes.length} file(s)`);
+  for (const change of document.changes) out(`    ${change.kind.padEnd(8)} ${change.repository === '' ? '' : `${change.repository}: `}${change.path}  ${change.description}`);
+  out('  checks:');
+  for (const check of document.checks) out(`    ${resultMark(check.result, check.result.padEnd(7))} ${check.kind.padEnd(9)} ${check.command}${check.details === '' ? '' : `  (${check.details})`}`);
   if (document.planDeviations.length > 0) {
-    console.log('  differences from the plan:');
-    for (const deviation of document.planDeviations) console.log(`    - ${deviation.description} (${deviation.reason})`);
+    out('  differences from the plan:');
+    for (const deviation of document.planDeviations) out(`    - ${deviation.description} (${deviation.reason})`);
   }
   if (document.risks.length > 0) {
-    console.log('  risks:');
-    for (const risk of document.risks) console.log(`    - [${risk.severity}] ${risk.risk}${risk.mitigation === '' ? '' : ` → ${risk.mitigation}`}`);
+    out('  risks:');
+    for (const risk of document.risks) out(`    - [${risk.severity}] ${risk.risk}${risk.mitigation === '' ? '' : ` → ${risk.mitigation}`}`);
   }
-  console.log(`  QA scenarios: ${document.qaScenarios.map((scenario) => `${scenario.id} ${scenario.title}`).join('; ')}`);
-  console.log(`  commit subjects: ${document.commitSubjects.join(' | ')}`);
-  console.log(`  ${mark('jerry', `JERRY recorded since the plan approval (${evidence.since}): ${evidence.deviationCount} deviation(s), ${evidence.blockedCount} blocked, ${evidence.observedEdits.length} file(s) edited`)}`);
-  if (evidence.unreportedEdits.length > 0) console.log(`  ${flag(`edited but not in the report: ${evidence.unreportedEdits.join(', ')}`)}`);
-  if (evidence.failedOrNotRunChecks > 0) console.log(`  ${flag(`${evidence.failedOrNotRunChecks} check(s) failed or did not run`)}`);
+  out(`  QA scenarios: ${document.qaScenarios.map((scenario) => `${scenario.id} ${scenario.title}`).join('; ')}`);
+  out(`  commit subjects: ${document.commitSubjects.join(' | ')}`);
+  out(`  ${mark('jerry', `JERRY recorded since the plan approval (${evidence.since}): ${evidence.deviationCount} deviation(s), ${evidence.blockedCount} blocked, ${evidence.observedEdits.length} file(s) edited`)}`);
+  if (evidence.unreportedEdits.length > 0) out(`  ${flag(`edited but not in the report: ${evidence.unreportedEdits.join(', ')}`)}`);
+  if (evidence.failedOrNotRunChecks > 0) out(`  ${flag(`${evidence.failedOrNotRunChecks} check(s) failed or did not run`)}`);
   const quality = evidence.quality;
   if (quality !== undefined) {
-    console.log(`  ${mark('finding', `quality at the report: ${quality.openFindings} open finding(s)${quality.lastTestRun === null ? ', no test run seen' : `, last tests seen: ${quality.lastTestRun.result} ${quality.lastTestRun.command}`}`)}`);
-    for (const line of quality.serious) console.log(`  ${flag(`open finding ${line}`)}`);
-    for (const line of quality.claimedVsObserved) console.log(`  ${flag(line)}`);
-    if (quality.unplannedFiles.length > 0) console.log(`  ${flag(`changed but named by no plan step: ${quality.unplannedFiles.join(', ')}`)}`);
+    out(`  ${mark('finding', `quality at the report: ${quality.openFindings} open finding(s)${quality.lastTestRun === null ? ', no test run seen' : `, last tests seen: ${quality.lastTestRun.result} ${quality.lastTestRun.command}`}`)}`);
+    for (const line of quality.serious) out(`  ${flag(`open finding ${line}`)}`);
+    for (const line of quality.claimedVsObserved) out(`  ${flag(line)}`);
+    if (quality.unplannedFiles.length > 0) out(`  ${flag(`changed but named by no plan step: ${quality.unplannedFiles.join(', ')}`)}`);
   }
 }
 

@@ -1,5 +1,18 @@
 import { z } from 'zod';
-import { CORE_TOKEN_PATTERN, EVENT_SCHEMA_VERSION, GATE_VERDICTS, HOOK_EVENT_TYPES, PLAN_CLASSIFICATIONS, TASK_ID_PATTERN, WORKFLOW_ACTORS, WORKFLOW_EVENTS, WORKFLOW_STATES } from './constants.js';
+import {
+  CORE_TOKEN_PATTERN,
+  EVENT_SCHEMA_VERSION,
+  FIX_EFFORTS,
+  GATE_VERDICTS,
+  HOOK_EVENT_TYPES,
+  HUMAN_TEXT_LIMITS,
+  PLAN_CLASSIFICATIONS,
+  STORY_AUDIENCES,
+  TASK_ID_PATTERN,
+  WORKFLOW_ACTORS,
+  WORKFLOW_EVENTS,
+  WORKFLOW_STATES,
+} from './constants.js';
 import { AGENT_EFFORTS, AGENT_MODELS, ANALYST_ROLES, MODEL_CHOICE_ROLES, SKILL_MODEL_ROLES } from './agents.js';
 import { repositoryWorkspaceSchema } from './workspaces.js';
 
@@ -261,7 +274,10 @@ export const reviewModeSchema = z.enum(['optional', 'required']);
 export type ReviewMode = z.infer<typeof reviewModeSchema>;
 export const DEFAULT_REVIEW_MODE: ReviewMode = 'optional';
 
-/** The language of the human text of QA scenarios in implementation reports. */
+/**
+ * The language of the human text in reports and findings: the change story, the finding cards and
+ * the QA scenarios. The key keeps its first name (it began as the QA scenarios' language).
+ */
 export const qaLanguageSchema = z.enum(['pl', 'en']);
 export type QaLanguage = z.infer<typeof qaLanguageSchema>;
 export const DEFAULT_QA_LANGUAGE: QaLanguage = 'pl';
@@ -364,12 +380,49 @@ export const qaScenarioSchema = z.object({
 export type QaScenario = z.infer<typeof qaScenarioSchema>;
 
 /**
+ * One point of a report's change story: a behaviour that changed, told for someone who does not
+ * read code. It is Claude's account, tied to evidence through `paths`.
+ */
+export const storyPointSchema = z.object({
+  /** The behaviour that changed, in a few words. */
+  title: z.string().trim().min(1).max(HUMAN_TEXT_LIMITS.storyTitle),
+  /** How it worked before the change. */
+  before: z.string().trim().min(1).max(HUMAN_TEXT_LIMITS.storyBeforeAfter),
+  /** How it works now. */
+  after: z.string().trim().min(1).max(HUMAN_TEXT_LIMITS.storyBeforeAfter),
+  /** Who notices it; "nobody" only for a change without any visible effect. */
+  audience: z.enum(STORY_AUDIENCES),
+  /** Who exactly, in the user's terms ("shop customer"). */
+  audienceNote: z.string().trim().max(HUMAN_TEXT_LIMITS.storyAudienceNote).optional(),
+  /** The files of the report's changes that carry this point; Core refuses any other path. */
+  paths: z.array(text).min(1).max(HUMAN_TEXT_LIMITS.storyPaths),
+});
+export type StoryPoint = z.infer<typeof storyPointSchema>;
+export const changeStorySchema = z.array(storyPointSchema).min(1).max(HUMAN_TEXT_LIMITS.storyPoints);
+export type ChangeStory = z.infer<typeof changeStorySchema>;
+
+/** What JERRY found when it held a change story against the recorded changes. */
+export const storyCoverageSchema = z.object({
+  /** Changed files, reported or only seen by JERRY, that no story point names. */
+  unexplained: z.array(z.string()),
+  /** Points marked "nobody notices" whose files carry open findings ("FND-3 P2 Title"). */
+  cleanUpWithFindings: z.array(z.object({ title: z.string(), paths: z.array(z.string()), findings: z.array(z.string()) })),
+});
+export type StoryCoverage = z.infer<typeof storyCoverageSchema>;
+
+/**
  * Claude's implementation report. Results are reported as they were, never
  * assumed: a check that did not run is NOT_RUN with the reason, never PASS.
  */
 export const implementationReportSchema = z.object({
   /** What was done, in a few sentences. */
   summary: text,
+  /**
+   * The change story: "before → after" per behaviour, in the user's language (`qaLanguage`), for
+   * a reader who does not read code. Optional and without a default, so reports submitted before
+   * it keep their hash; inside the document, so the user's acceptance covers it.
+   */
+  story: changeStorySchema.optional(),
   /** What actually changed: repo-relative paths per repository. */
   changes: z.array(z.object({ repository: z.string().default(''), path: text, kind: z.enum(['added', 'modified', 'deleted', 'renamed']), description: text })).min(1),
   /** Work done by each agent or subagent, when more than one took part. */
@@ -391,7 +444,7 @@ export const implementationReportSchema = z.object({
   /** Proposed commit subjects in the repository's convention; the user commits. */
   commitSubjects: z.array(text).min(1),
   qaScenarios: z.array(qaScenarioSchema).min(1),
-  /** The language the QA scenarios' human text is written in (the user's QA language setting). */
+  /** The language the report's human text (change story, QA scenarios) is written in: the user's language setting. */
   qaLanguage: qaLanguageSchema.optional(),
   /** Optional artifact (demo, presentation); never written into the repository. */
   artifact: z.string().default(''),
@@ -447,6 +500,8 @@ export const reportEvidenceSchema = z.object({
       untouchedSteps: z.array(z.string()),
     })
     .optional(),
+  /** The report's change story held against the recorded changes. Absent when the report has no story. */
+  storyCoverage: storyCoverageSchema.optional(),
   /**
    * A multi-repository task: the same facts per repository (the task's own first). The flat lists
    * above hold every repository, the task's own paths relative and the others' absolute.
@@ -1076,6 +1131,33 @@ export const findingSeveritySchema = z.enum(['P1', 'P2', 'P3', 'P4']);
 export type FindingSeverity = z.infer<typeof findingSeveritySchema>;
 export const findingIdSchema = z.string().regex(/^FND-\d+$/);
 
+/**
+ * A finding in plain language, as its author writes it: the reviewer who found it, or the rule.
+ * It stands next to the technical title, evidence, why and fix, never instead of them, and is no
+ * part of how findings are told apart.
+ */
+export const findingCardInputSchema = z.object({
+  /** What is wrong, in one sentence without jargon. */
+  plain: z.string().trim().min(1).max(HUMAN_TEXT_LIMITS.cardPlain),
+  /** What happens if it is left: a concrete scenario. */
+  ifLeft: z.string().trim().min(1).max(HUMAN_TEXT_LIMITS.cardIfLeft),
+  /** What will be changed to fix it, in plain words. */
+  plainFix: z.string().trim().min(1).max(HUMAN_TEXT_LIMITS.cardPlainFix),
+  /** The author's estimate of the work. */
+  effort: z.enum(FIX_EFFORTS).optional(),
+  /** The language the text is written in. */
+  language: qaLanguageSchema,
+});
+export type FindingCardInput = z.infer<typeof findingCardInputSchema>;
+
+/** The card as JERRY shows it, with who wrote it. */
+export const findingCardSchema = findingCardInputSchema.extend({
+  author: z.enum(['reviewer', 'rule']),
+  /** The reviewer who wrote it, and whether JERRY saw it as independent (it edited nothing of the task). */
+  reviewer: z.object({ role: z.string(), independent: z.boolean() }).optional(),
+});
+export type FindingCard = z.infer<typeof findingCardSchema>;
+
 export const findingSchema = z.object({
   findingId: findingIdSchema,
   taskId: taskIdSchema.nullable(),
@@ -1094,6 +1176,8 @@ export const findingSchema = z.object({
   evidence: z.string(),
   whyItMatters: z.string(),
   suggestedFix: z.string(),
+  /** The finding in plain language for the user; absent for findings written before cards existed. */
+  card: findingCardSchema.optional(),
   /** In a file the approved plan names (its steps or changes), not just somewhere in scope. */
   planRelated: z.boolean(),
   status: findingStatusSchema,
@@ -1237,6 +1321,8 @@ export const reviewSubmissionSchema = z.object({
         evidence: z.string().trim().min(1).max(500),
         whyItMatters: z.string().trim().min(1),
         suggestedFix: z.string().trim().min(1),
+        /** The finding in plain language, in the user's language. The title stays technical and unchanged between rounds. */
+        card: findingCardInputSchema.optional(),
       }),
     )
     .default([]),
@@ -1365,6 +1451,15 @@ export const finalReportSchema = z.object({
   definitionOfDone: z.object({ items: z.array(z.string()), passed: z.boolean(), evidence: z.array(z.object({ id: z.string(), blocking: z.boolean(), passed: z.boolean(), detail: z.string() })) }),
   /** How the task became DONE: the final checks passed, or the user waived the failed ones. Null until DONE. */
   completion: z.object({ kind: z.enum(['passed', 'waived']), waiver: completionWaiverSchema.nullable() }).nullable().default(null),
+  /** The change story of the report the changes come from, as Claude wrote it; empty when that report has none. */
+  story: z.array(storyPointSchema).default([]),
+  /** The report version the story belongs to (review fixes came after it). Null without a story. */
+  storyReportVersion: z.number().int().positive().nullable().default(null),
+  storyCoverage: storyCoverageSchema.nullable().default(null),
+  /** The language of the report's human text, when the report recorded one. */
+  language: qaLanguageSchema.nullable().default(null),
+  /** The review fixes the user approved, as recorded: what each fix-plan item changes and the findings it answers. */
+  reviewFixes: z.array(z.object({ round: z.number().int().positive(), change: z.string(), files: z.array(z.string()), findings: z.array(z.string()) })).default([]),
 });
 export type FinalReport = z.infer<typeof finalReportSchema>;
 

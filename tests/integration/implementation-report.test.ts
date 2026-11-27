@@ -78,6 +78,9 @@ describe('implementation report and acceptance (bundled bridge + MCP + Core)', (
     expect(result.text).toContain('1 check(s) failed or not run');
     // A check that did not run is a limitation, not a block: no DONE warning.
     expect(result.text).not.toContain('block DONE');
+    // No change story: the report is saved all the same, and Claude is told what the user is missing.
+    expect(String(result.structured['changeStory'])).toMatch(/^No change story: the user reads it first/);
+    expect(String(result.structured['changeStory'])).toContain('story.md of the /jerry:report skill');
 
     const task = await detail();
     expect(task.state).toBe('WAIT_IMPLEMENTATION_ACCEPTANCE');
@@ -194,8 +197,10 @@ describe('implementation report and acceptance (bundled bridge + MCP + Core)', (
     // A report in English while the setting is Polish: stored as written, and Claude is told.
     const english = await client.call('submit_report', { taskId: third, report: { ...sampleReport(), qaLanguage: 'en' } });
     expect(english.isError, english.text).toBe(false);
-    expect(english.text).toContain('QA language differs from the setting');
-    expect(String(english.structured['nextStep'])).toContain("the user's QA language setting is Polish");
+    // The note covers all the human text of the report: the change story and the QA scenarios.
+    expect(english.summary).toContain('report language differs from the setting');
+    expect(String(english.structured['nextStep'])).toContain("The report's human text (the change story and the QA scenarios) is written in English, but the user's language setting is Polish");
+    expect(String(english.structured['nextStep'])).toContain('write the change story and the QA scenarios in Polish in the next report version if they ask');
     const stored = (await api(core, 'GET', `/api/v1/tasks/${third}`)).body as TaskDetail;
     expect(stored.lastReport?.document.qaLanguage).toBe('en');
     expect(stored.reports[0]?.document.qaLanguage).toBe('en');
@@ -204,7 +209,42 @@ describe('implementation report and acceptance (bundled bridge + MCP + Core)', (
     expect((await api(core, 'POST', `/api/v1/tasks/${third}/approvals`, { stage: 'IMPLEMENTATION', version: 1, decision: 'REJECTED', comment: 'in Polish please' })).status).toBe(201);
     const polish = await client.call('submit_report', { taskId: third, report: { ...sampleReport(), qaLanguage: 'pl' } });
     expect(polish.isError, polish.text).toBe(false);
-    expect(polish.text).not.toContain('QA language');
+    expect(polish.text).not.toContain('differs from the setting');
+    expect(polish.text).not.toContain("the user's language setting is");
     expect(((await api(core, 'GET', `/api/v1/tasks/${third}`)).body as TaskDetail).lastReport?.document.qaLanguage).toBe('pl');
+  });
+
+  it('takes a change story over MCP, and refuses a story path outside the changes with an error Claude can act on', async () => {
+    const client = await connect();
+    const created = await client.call('submit_plan', { title: 'Change story', plan: samplePlan(repo) });
+    const fourth = created.structured['taskId'] as string;
+    await api(core, 'POST', `/api/v1/tasks/${fourth}/approvals`, { stage: 'PLAN', version: 1, decision: 'APPROVED' });
+    const point = { title: 'Powitanie po imieniu', before: 'Aplikacja nie witała użytkownika.', after: 'Po podaniu imienia aplikacja odpowiada powitaniem.', audience: 'end-user', audienceNote: 'klient sklepu', paths: ['src/greeting/greet.ts'] };
+    const withStory = (story: unknown[]) => ({ ...sampleReport(), qaLanguage: 'pl', story });
+
+    // The tool says what a story is, so Claude writes one without being asked twice.
+    const listed = (await client.request('tools/list'))['result'] as { tools: Array<{ name: string; description: string }> };
+    expect(listed.tools.find((entry) => entry.name === 'submit_report')!.description).toContain('The report opens with the change story, which the user reads first');
+
+    // A story that breaks the limits never reaches Core: the fields to fix come back.
+    const tooLong = await client.call('submit_report', { taskId: fourth, report: withStory([{ ...point, title: 'x'.repeat(121) }]) });
+    expect(tooLong.isError).toBe(true);
+    expect(tooLong.text).toContain('story');
+    // Core binds the story to the changes: its refusal names the paths.
+    const stray = await client.call('submit_report', { taskId: fourth, report: withStory([{ ...point, paths: ['src/greeting/greet.ts', 'src/elsewhere.ts'] }]) });
+    expect(stray.isError).toBe(true);
+    expect(stray.text).toContain("The change story names files that are not among the report's changes: src/elsewhere.ts.");
+    expect(stray.text).toContain('add the change, or correct the path');
+    expect(((await api(core, 'GET', `/api/v1/tasks/${fourth}`)).body as TaskDetail).state).toBe('IMPLEMENTATION');
+
+    const saved = await client.call('submit_report', { taskId: fourth, report: withStory([point]) });
+    expect(saved.isError, saved.text).toBe(false);
+    // The story was kept: nothing to say about it, except the listed change no point explains.
+    expect(saved.structured).not.toHaveProperty('changeStory');
+    expect(saved.text).not.toContain('No change story');
+    expect(String(saved.structured['nextStep'])).toContain('changed files no point of the change story explains: tests/greeting/greet.test.ts');
+    const stored = (await api(core, 'GET', `/api/v1/tasks/${fourth}`)).body as TaskDetail;
+    expect(stored.lastReport?.document.story).toEqual([point]);
+    expect(stored.lastReport?.evidence.storyCoverage).toEqual({ unexplained: ['tests/greeting/greet.test.ts'], cleanUpWithFindings: [] });
   });
 });

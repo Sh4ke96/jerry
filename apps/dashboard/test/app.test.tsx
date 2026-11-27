@@ -1,11 +1,13 @@
 // @vitest-environment happy-dom
 import type { DataUsage, ProjectSummary, RepositorySummary, StoredEvent, TaskSummary, WorkflowTransition } from '@jerry/contracts';
+import { SEVERITY_WORDS } from '@jerry/contracts/constants';
 import { EMOJI, STATE_EMOJI } from '@jerry/contracts/emoji';
 import { DOMWrapper, flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { samplePlan } from '../../../tests/helpers/plan-fixture';
 import { sampleReport } from '../../../tests/helpers/report-fixture';
 import { App } from '../src/App';
+import { HUMAN_TEXT } from '../src/lib/human-text';
 import { parseRoute, route } from '../src/router';
 import { setTheme, startTheme, THEME_STORAGE_KEY } from '../src/lib/theme';
 import { startDashboard, state } from '../src/state';
@@ -743,7 +745,7 @@ describe('Dashboard app', () => {
     wrapper.unmount();
   });
 
-  it('shows the QA language of a report as a badge', async () => {
+  it('shows the language of a report’s human text as a badge', async () => {
     const base = globalThis.fetch;
     const english: TaskSummary = { ...reportedTask, lastReport: { ...reportedTask.lastReport!, document: { ...reportedTask.lastReport!.document, qaLanguage: 'en' } } };
     vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
@@ -753,7 +755,8 @@ describe('Dashboard app', () => {
     const wrapper = await mountApp();
     const page = await openTask(wrapper, 'JRY-0004');
     expect(page.get('.report .qa [data-slot="collapsible-trigger"]').text()).toContain('Manual QA (1)EN');
-    expect(page.get('.qa-language').attributes('title')).toBe('The QA scenarios are written in English');
+    // The language is the one of all the report's human text now, not of the QA scenarios alone.
+    expect(page.get('.qa-language').attributes('title')).toBe("The report's human text (change story, QA scenarios) is written in English");
     wrapper.unmount();
   });
 
@@ -1039,18 +1042,34 @@ describe('Dashboard app', () => {
     });
     const wrapper = await mountApp();
     await openTasks(wrapper);
-    // The tile counts the open findings by severity.
-    expect((await expand(wrapper, 'JRY-0001')).get('.task-tile__details').text()).toContain('Findings🟠1 P2');
+    // The tile counts the open findings by severity: compact codes, with the severity word (the
+    // user's language is Polish here) as the tooltip and the accessible name.
+    const details = (await expand(wrapper, 'JRY-0001')).get('.task-tile__details');
+    expect(details.text()).toContain('Findings🟠1 P2');
+    expect(details.get('[data-severity="P2"]').attributes()).toMatchObject({ title: `1 × ${SEVERITY_WORDS.pl.P2} (P2)`, 'aria-label': `1 × ${SEVERITY_WORDS.pl.P2} (P2)`, role: 'img' });
     await openTask(wrapper, 'JRY-0001');
+    // The task page has room for the word next to the code.
+    expect(wrapper.get('.task-page [data-slot="facts"] [data-severity="P2"]').text()).toBe(`🟠1 × ${SEVERITY_WORDS.pl.P2} (P2)`);
     const panel = wrapper.get('.findings');
     expect(panel.get('[data-slot="collapsible-trigger"]').text()).toContain('1 open');
-    expect(panel.get('[data-slot="collapsible-trigger"]').text()).toContain('1 P2 · 1 fixed');
+    // The counts say the severity as a word with its code (was "1 P2 · 1 fixed").
+    expect(panel.get('[data-slot="collapsible-trigger"]').text()).toContain(`1 × ${SEVERITY_WORDS.pl.P2} (P2) · 1 fixed`);
     expect(panel.text()).toContain('Exception swallowed silently');
     expect(panel.text()).not.toContain('Vague name');
+    // A finding without a card shows what it always showed, in a card, with the severity word and code.
+    const card = panel.get('.finding-card[data-finding="FND-1"]');
+    expect(card.attributes('data-card')).toBe('none');
+    expect(card.get('[data-severity="P2"]').text()).toBe(`🟠${SEVERITY_WORDS.en.P2} · P2`);
+    expect(card.text()).toContain('src/auth/login.ts:10');
+    expect(card.text()).toContain('An empty catch hides failures. Fix: Handle or rethrow.');
     await panel.get('.findings__filters [role="switch"]').trigger('click');
     expect(panel.text()).toContain('Vague name');
 
     await panel.findAll('button').find((candidate) => candidate.text() === 'False positive')!.trigger('click');
+    // The dialog names the finding with its severity, category and place, and warns about muting the rule.
+    expect(body().get('form.dialog').text()).toContain('Exception swallowed silently');
+    expect(body().get('form.dialog [data-finding-facts]').text()).toBe(`${SEVERITY_WORDS.en.P2} · P2 · error-handling · src/auth/login.ts:10 · run().then(done, ignore);`);
+    expect(body().get('form.dialog').text()).toContain('False positives calibrate the rule: after three, JERRY stops applying it.');
     const submit = body().get('form.dialog button[type="submit"]');
     await body().get('form.dialog input').setValue('FND-1');
     expect(submit.attributes('disabled')).toBeDefined();
@@ -1114,6 +1133,11 @@ describe('Dashboard app', () => {
     await buttonIn(details, 'Approve fix plan')!.trigger('click');
     await flushPromises();
     expect(body().get('form.dialog h2').text()).toBe('Approve the fix plan of JRY-0007 (round 1)');
+    // The dialog says what the plan does about each finding: its title here, as it has no card.
+    const fixed = body().get('form.dialog .fix-plan-summary [data-plan-finding="FND-4"]');
+    expect(fixed.attributes('data-plan-kind')).toBe('fixed');
+    expect(fixed.get('[data-plan-sentence]').text()).toBe('Timing attack on login');
+    expect(fixed.get('[data-plan-note]').text()).toBe(`${HUMAN_TEXT.pl.fixPlan.change}: use timingSafeEqual`);
     await confirmWith('JRY-0007');
     expect(posted('/api/v1/tasks/JRY-0007/approvals')).toEqual([{ stage: 'REVIEW_FIX', version: 1, decision: 'APPROVED', comment: '', confirmTaskId: 'JRY-0007' }]);
 
@@ -1128,8 +1152,14 @@ describe('Dashboard app', () => {
     expect(panel.text()).toContain('not independent: submitted from the main session');
     expect(panel.text()).toContain('Changed files no reviewer covered: src/auth/token.ts');
     expect(panel.text()).toContain('FND-4: use timingSafeEqual');
+    // The open finding is a card: the severity as a word with its code, never the colour alone.
+    const card = panel.get('.finding-card[data-finding="FND-4"]');
+    expect(card.get('[data-severity="P1"]').text()).toBe(`🔴${SEVERITY_WORDS.en.P1} · P1`);
+    expect(card.get('h4').text()).toBe('Timing attack on login');
+    expect(card.text()).toContain('src/auth/login.ts:12');
 
     await panel.findAll('button').find((candidate) => candidate.text() === 'Approve fix plan')!.trigger('click');
+    expect(body().get('form.dialog .fix-plan-summary [data-plan-finding="FND-4"] [data-plan-sentence]').text()).toBe('Timing attack on login');
     await confirmWith('JRY-0007');
     expect(posted('/api/v1/tasks/JRY-0007/approvals')).toHaveLength(2);
 

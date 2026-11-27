@@ -1,5 +1,6 @@
+import { FIX_EFFORTS, findingCardInputSchema, HUMAN_TEXT_LIMITS } from '@jerry/contracts';
 import { describe, expect, it } from 'vitest';
-import { BUILT_IN_RULES, changedLinesFromDiff, checkFile, fingerprintOf, isTestFile, languageOf, ruleById, type Rule } from '../src/index.js';
+import { BUILT_IN_RULES, changedLinesFromDiff, checkFile, fingerprintOf, isTestFile, languageOf, ruleById, ruleCard, type Rule } from '../src/index.js';
 import { builtInSecurityScanner } from '../src/index.js';
 
 const EXTENSION: Record<string, string> = { typescript: 'ts', javascript: 'js', python: 'py' };
@@ -21,6 +22,38 @@ describe('built-in rules: every rule against its own examples', () => {
       expect(rule.examples.positive.length, rule.id).toBeGreaterThan(0);
       expect(rule.examples.negative.length, rule.id).toBeGreaterThan(0);
     }
+  });
+
+  it('gives every rule a plain-language card in Polish and English within the limits, and an effort', () => {
+    expect(BUILT_IN_RULES).toHaveLength(18);
+    for (const rule of BUILT_IN_RULES) {
+      expect(Object.keys(rule.card).sort(), rule.id).toEqual(['en', 'pl']);
+      expect(FIX_EFFORTS, rule.id).toContain(rule.effort);
+      for (const language of ['pl', 'en'] as const) {
+        const where = `${rule.id} (${language})`;
+        const text = rule.card[language];
+        for (const [field, limit] of [
+          ['plain', HUMAN_TEXT_LIMITS.cardPlain],
+          ['ifLeft', HUMAN_TEXT_LIMITS.cardIfLeft],
+          ['plainFix', HUMAN_TEXT_LIMITS.cardPlainFix],
+        ] as const) {
+          expect(text[field].trim(), `${where} ${field}`).toBe(text[field]);
+          expect(text[field].length, `${where} ${field}`).toBeGreaterThan(20);
+          expect(text[field].length, `${where} ${field}`).toBeLessThanOrEqual(limit);
+          // Plain language: no code in backticks and no file-level jargon from the technical fix.
+          expect(text[field], `${where} ${field}`).not.toMatch(/`|\bcatch\b|\beval\b|innerHTML|\bTODO\b/);
+        }
+        // What Core hands out is a valid card as it stands.
+        expect(findingCardInputSchema.parse(ruleCard(rule.id, language)), where).toEqual({ ...text, effort: rule.effort, language });
+      }
+      // The two languages are written separately, not copied.
+      expect(rule.card.pl.plain, rule.id).not.toBe(rule.card.en.plain);
+    }
+  });
+
+  it('has no card for a rule it does not ship', () => {
+    expect(ruleCard('review', 'en')).toBeUndefined();
+    expect(ruleCard('errors.no-such-rule', 'pl')).toBeUndefined();
   });
 
   for (const rule of BUILT_IN_RULES) {

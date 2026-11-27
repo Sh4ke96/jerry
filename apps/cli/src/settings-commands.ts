@@ -7,6 +7,8 @@ import { ask, callCore, requireTerminal, samePath } from './terminal.js';
 /**
  * `jerry settings`: the user's workflow settings. Reading them is open to anyone; changing them is
  * the user's decision, like approvals: an interactive terminal and a y/N confirmation.
+ * qa.language is the language of the human text Claude and the reviewers write for the user (the
+ * change story, finding cards, QA scenarios); the CLI's own labels stay English.
  */
 
 const SETTING_KEYS = ['review.mode', 'qa.language'] as const;
@@ -23,7 +25,8 @@ export async function showSettings(options: { json: boolean } = { json: false })
   }
   console.log(mark('jerry', 'JERRY settings'));
   console.log(`  review.mode   ${settings.reviewMode}  (${settings.reviewMode === 'required' ? 'every accepted implementation goes to independent review' : 'independent review only when you ask for it at acceptance'})`);
-  console.log(`  qa.language   ${settings.qaLanguage}  (QA scenarios in reports are written in ${LANGUAGE_NAMES[settings.qaLanguage]})`);
+  // The key keeps its name; it is the language of everything written for a person to read.
+  console.log(`  qa.language   ${settings.qaLanguage}  (the human text in reports and findings is written in ${LANGUAGE_NAMES[settings.qaLanguage]}: change story, finding cards, QA scenarios)`);
   const overrides = projects.filter((project) => project.reviewMode !== null);
   if (overrides.length > 0) {
     console.log('  Projects with their own review mode:');

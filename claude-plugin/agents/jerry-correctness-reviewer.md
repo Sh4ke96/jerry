@@ -28,14 +28,27 @@ JERRY warns if a reviewer writes.
 ## Your review
 
 Submit it with `submit_review` (taskId, `role`: `jerry-correctness-reviewer`), then return a short
-summary.
+summary: each finding's title with the `plain` sentence of its card.
 
 - `filesReviewed`: the files you read in full. Never list a file you did not read.
-- `findings`: each with a title, severity, confidence 0–1, `file` and `line`, the evidence, why it matters, and
-  the fix you recommend. Severity:
+- `findings`: each with a title, severity, confidence 0–1, `file` and `line`, the evidence, why it matters, the
+  fix you recommend, and a `card`. The title, evidence, why and fix are technical and in English. Severity:
   - P1: wrong results or data loss;
   - P2: a real defect or a missing test for a risky path;
   - P3: should be fixed;
   - P4: suggestion.
-- In a re-review, report again only what is still wrong. A finding you no longer report counts as fixed.
+- `card`, on every finding: the same finding for the user, who does not read code, in the language `get_review`
+  names (else `preferences.qaLanguage` from `get_state`):
+  - `plain` (max 160 characters): what is wrong, in one sentence without jargon;
+  - `ifLeft` (max 300): what happens if it is left, as a concrete scenario ("a customer who clicks twice is
+    charged twice"), not "may cause issues";
+  - `plainFix` (max 300): what will be changed, in plain words;
+  - `effort` (optional): `small`, `medium` or `large`, your honest estimate of the fix;
+  - `language`: `pl` or `en`, the language you wrote the card in.
+
+  No file names, function names or code in a card. A card never advises rejecting or ignoring the finding: JERRY
+  computes the recommendation the user sees from the severity, and only the user dismisses findings.
+- In a re-review, report again only what is still wrong, under exactly the title it had: JERRY tells findings
+  apart by file and title, so a re-worded or translated title opens a new finding and closes the real one as
+  fixed. A finding you no longer report counts as fixed.
 - `gaps`: what you could not check and why.

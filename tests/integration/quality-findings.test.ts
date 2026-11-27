@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Finding, TaskSummary } from '@jerry/contracts';
+import { ruleCard } from '@jerry/quality';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { api, createFixtureRepo, ROOT, runBridge, snapshotRepo, startCore, tempDir, type RunningCore } from '../helpers/harness.js';
 import { McpClient } from '../helpers/mcp-client.js';
@@ -11,6 +12,13 @@ const CLI = path.join(ROOT, 'dist', 'cli', 'jerry.mjs');
 
 const GIT_IDENTITY = ['-c', 'user.name=JERRY Test', '-c', 'user.email=jerry-test@example.invalid', '-c', 'commit.gpgsign=false'];
 const COMMITTED = ['export function load(read: () => string): string {', '  try {', '    return read();', '  } catch {}', "  return '';", '}', ''].join('\n');
+
+/** The plain sentences of the two rules this file triggers, in Polish (the default language). */
+const PLAIN_PROMISE_PL = 'Zadanie wykonywane w tle może się tu nie udać i nikt się o tym nie dowie.';
+const PLAIN_TODO_PL = 'Notatka mówi, że coś tu zostało do zrobienia, ale nie wiadomo co ani dlaczego.';
+/** Every card text of those two rules, in both languages: none of it may reach Claude. */
+const cardTexts = (): string[] =>
+  (['errors.promise-catch-noop', 'prose.vague-todo'] as const).flatMap((rule) => (['pl', 'en'] as const).flatMap((language) => [ruleCard(rule, language)!.plain, ruleCard(rule, language)!.ifLeft, ruleCard(rule, language)!.plainFix]));
 
 /** Edits → debounced checks of the changed lines → findings with a lifecycle. */
 describe('continuous quality findings (bundled bridge + Core)', () => {
@@ -62,6 +70,9 @@ describe('continuous quality findings (bundled bridge + Core)', () => {
     expect(open[0]).toMatchObject({ taskId, file: 'src/service.ts', status: 'OPEN', source: 'static', planRelated: false });
     // The committed empty catch on line 4 is not part of this change.
     expect(open.some((finding) => finding.ruleId === 'errors.empty-catch')).toBe(false);
+    // Each rule finding comes with its rule's card in the user's language (Polish by default).
+    expect(open.find((finding) => finding.ruleId === 'errors.promise-catch-noop')?.card).toEqual({ ...ruleCard('errors.promise-catch-noop', 'pl'), author: 'rule' });
+    expect(open.find((finding) => finding.ruleId === 'prose.vague-todo')?.card).toMatchObject({ author: 'rule', language: 'pl', effort: 'small', plain: PLAIN_TODO_PL });
     // JERRY only read: the repository (including .git) is exactly as the edit left it.
     expect(snapshotRepo(repo)).toEqual(after);
     expect(after).not.toEqual(before);
@@ -80,6 +91,8 @@ describe('continuous quality findings (bundled bridge + Core)', () => {
     expect(context).toContain('JERRY quality: 2 new finding(s)');
     expect(context).toMatch(/FND-\d+ P2 src\/service\.ts:8 Promise rejection swallowed/);
     expect(context).toContain('The user dismisses findings, not you.');
+    // The plain-language card is for the user: the feedback to Claude stays technical.
+    for (const text of cardTexts()) expect(context).not.toContain(text);
     // Told once: the next call carries no feedback.
     expect(call('toolu_fb2').stdout.trim()).toBe('');
 
@@ -88,6 +101,10 @@ describe('continuous quality findings (bundled bridge + Core)', () => {
       const listed = await mcp.call('list_findings', {});
       expect(listed.isError, listed.text).toBe(false);
       expect(listed.structured).toMatchObject({ count: 2, findings: [{ severity: 'P2', at: 'src/service.ts:8', rule: 'errors.promise-catch-noop' }, { severity: 'P3', rule: 'prose.vague-todo' }] });
+      // Claude keeps id, severity, place, title, evidence and fix; no card text reaches it.
+      expect(Object.keys((listed.structured['findings'] as Array<Record<string, unknown>>)[0]!).sort()).toEqual(['at', 'evidence', 'fix', 'id', 'rule', 'severity', 'status', 'title']);
+      expect(listed.text).not.toContain('"card"');
+      for (const text of cardTexts()) expect(listed.text).not.toContain(text);
       const state = await mcp.call('get_state', {});
       expect((state.structured['next'] as { details: string }).details).toContain('1 open P1/P2 quality finding(s)');
     } finally {
@@ -125,17 +142,50 @@ describe('continuous quality findings (bundled bridge + Core)', () => {
     expect((await findings()).find((finding) => finding.findingId === todo!.findingId)).toMatchObject({ status: 'FALSE_POSITIVE' });
   });
 
+  it("switches a rule finding's card when the user changes the language, for findings recorded earlier too", async () => {
+    const promise = async (): Promise<Finding> => (await findings()).find((finding) => finding.ruleId === 'errors.promise-catch-noop')!;
+    expect((await promise()).card).toMatchObject({ language: 'pl', plain: PLAIN_PROMISE_PL });
+    expect((await api(core, 'POST', '/api/v1/settings', { qaLanguage: 'en' })).status).toBe(200);
+    const english = await promise();
+    expect(english.card).toEqual({ ...ruleCard('errors.promise-catch-noop', 'en'), author: 'rule' });
+    expect(english.card?.plain).toBe('A task running in the background can fail here without anyone ever finding out.');
+    // The single finding reads the same way as the list, and a dismissed finding has its card too.
+    expect(((await api(core, 'GET', `/api/v1/findings/${english.findingId}`)).body as Finding).card?.language).toBe('en');
+    expect((await findings('&status=FALSE_POSITIVE'))[0]?.card).toMatchObject({ author: 'rule', language: 'en' });
+    // Only the user changes the setting: the agent token cannot.
+    expect((await api(core, 'POST', '/api/v1/settings', { qaLanguage: 'pl' }, core.agentToken)).status).toBe(403);
+    expect((await api(core, 'POST', '/api/v1/settings', { qaLanguage: 'pl' })).status).toBe(200);
+    expect((await promise()).card?.language).toBe('pl');
+  });
+
   it('jerry findings lists and shows them, and changing a status needs a terminal', () => {
     const cli = (args: string[]) => spawnSync(process.execPath, [CLI, ...args], { env: { ...process.env, JERRY_HOME: home }, encoding: 'utf8', windowsHide: true });
     const listed = cli(['findings', '--task', taskId]);
     expect(listed.status, listed.stderr).toBe(0);
+    // The list keeps the P-code column: the severity word belongs to the single finding.
     expect(listed.stdout).toMatch(/FND-\d+\s+P2 OPEN\s+src\/service\.ts:8/);
+    expect(listed.stdout).not.toContain('Serious');
     expect(listed.stdout).not.toContain('FALSE_POSITIVE');
-    expect(cli(['findings', 'list', '--task', taskId, '--all']).stdout).toContain('FALSE_POSITIVE');
+    const all = cli(['findings', 'list', '--task', taskId, '--all']).stdout;
+    expect(all).toContain('FALSE_POSITIVE');
     const id = /(FND-\d+)/.exec(listed.stdout)![1]!;
     const shown = cli(['findings', 'show', id]);
     expect(shown.stdout).toContain('why:');
     expect(shown.stdout).toMatch(/new\s+-> OPEN\s+by core/);
+    // For a person who does not read code: the severity as a word with its code, the rule's card
+    // in the user's language, the effort as the rule's estimate, and JERRY's recommendation.
+    expect(shown.stdout).toContain('severity:   Serious (P2)');
+    expect(shown.stdout).toContain(`what is wrong:    ${PLAIN_PROMISE_PL}`);
+    expect(shown.stdout).toContain(`if left:          ${ruleCard('errors.promise-catch-noop', 'pl')!.ifLeft}`);
+    expect(shown.stdout).toContain(`what will change: ${ruleCard('errors.promise-catch-noop', 'pl')!.plainFix}`);
+    expect(shown.stdout).toContain("effort:           small (an estimate by JERRY's rule)");
+    // A static finding does not hold a review back, so nothing is said about the review.
+    expect(shown.stdout).toContain('JERRY recommends: fix now (only you dismiss a finding)');
+    // A finding the user dismissed gets no recommendation: there is nothing left to do about it.
+    const dismissed = cli(['findings', 'show', /(FND-\d+)\s+P3 FALSE_POSITIVE/.exec(all)![1]!]).stdout;
+    expect(dismissed).toContain('severity:   Moderate (P3)');
+    expect(dismissed).toContain(`what is wrong:    ${PLAIN_TODO_PL}`);
+    expect(dismissed).not.toContain('JERRY recommends');
     const refused = cli(['findings', 'set', id, 'false_positive', '--reason', 'agent tries']);
     expect(refused.status).toBe(1);
     expect(refused.stderr).toContain('interactive terminal');

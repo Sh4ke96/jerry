@@ -261,6 +261,49 @@ describe('openJerryDatabase', () => {
     await upgraded.close();
   });
 
+  it('adds finding cards (0031): a finding stored before keeps no card, a new one stores its card as JSON', async () => {
+    const where = location();
+    const before = Object.fromEntries(Object.entries(MIGRATIONS).filter(([name]) => name < '0031'));
+    const old = await openJerryDatabase({ ...where, migrations: before });
+    const at = '2026-01-01T00:00:00.000Z';
+    const finding = {
+      task_id: null,
+      repo_root: 'D:/Work/api',
+      file: 'src/a.ts',
+      rule_id: 'review',
+      rule_version: '1',
+      fingerprint: 'f1',
+      source: 'review',
+      category: 'correctness',
+      severity: 'P2',
+      confidence: 0.8,
+      line_start: 3,
+      line_end: 3,
+      title: 'Totals ignore refunds',
+      evidence: 'sum(orders)',
+      why: 'The report shows too much revenue.',
+      fix: 'Subtract refunds.',
+      status: 'OPEN',
+      session_id: null,
+      agent_id: null,
+      fed_back_at: null,
+      first_seen_at: at,
+      last_seen_at: at,
+      created_at: at,
+      updated_at: at,
+    };
+    await old.db.insertInto('findings').values(finding).execute();
+    await old.close();
+
+    const upgraded = await openJerryDatabase(where);
+    expect(upgraded.migration).toBe(LATEST);
+    expect(await upgraded.db.selectFrom('findings').select(['title', 'card_json']).execute()).toEqual([{ title: 'Totals ignore refunds', card_json: null }]);
+    const card = JSON.stringify({ plain: 'The monthly total counts refunded orders.', ifLeft: 'The owner sees more revenue than there was.', plainFix: 'Refunded orders are left out of the total.', language: 'en' });
+    await upgraded.db.insertInto('findings').values({ ...finding, fingerprint: 'f2', card_json: card }).execute();
+    expect((await upgraded.db.selectFrom('findings').select('card_json').where('fingerprint', '=', 'f2').executeTakeFirstOrThrow()).card_json).toBe(card);
+    await upgraded.close();
+  });
+
   it('gives skills installed before 0023 no states and leaves them unconverted', async () => {
     const where = location();
     const before = Object.fromEntries(Object.entries(MIGRATIONS).filter(([name]) => name < '0023'));

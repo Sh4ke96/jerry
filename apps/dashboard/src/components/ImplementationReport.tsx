@@ -3,9 +3,12 @@ import { EMOJI } from '@jerry/contracts/emoji';
 import { defineComponent, type PropType } from 'vue';
 import { formatTime } from '../format';
 import { ATTENTION, CHIP, LIST, PREWRAP, STEPS } from '../lib/classes';
+import { fill, humanText, labelLanguage } from '../lib/human-text';
 import { projectName } from '../lib/tasks';
 import { cn } from '../lib/utils';
-import { QA_LANGUAGE_LABEL, reportQaLanguage } from '../settings';
+import { reportQaLanguage, settingsLanguage } from '../settings';
+import { state } from '../state';
+import { ChangeStory } from './ChangeStory';
 import { Emoji, resultEmoji } from './Emoji';
 import { Section } from './Section';
 import { StatusBadge, type Tone } from './StatusBadge';
@@ -15,7 +18,9 @@ const SEVERITY_TONE: Record<'low' | 'medium' | 'high' | 'critical', Tone> = { lo
 
 /**
  * Claude's implementation report next to what JERRY recorded itself, so the user judges the
- * claims against the facts before accepting.
+ * claims against the facts before accepting. A report with a change story opens with it: the
+ * story is what a reader who does not read code needs first, and the per-file list folds away
+ * under it. JERRY's own record stays unfolded right below the story.
  */
 export const ImplementationReportView = defineComponent({
   name: 'ImplementationReportView',
@@ -28,6 +33,12 @@ export const ImplementationReportView = defineComponent({
     return () => {
       const { document, evidence } = props.report;
       const qaLanguage = reportQaLanguage(props.report);
+      // A report from before change stories has none, and then renders as it always did.
+      const story = document.story ?? [];
+      // The labels follow the language the report recorded. A story without one follows the user's
+      // setting; a report with neither keeps the English labels it always had.
+      const language = labelLanguage(qaLanguage, story.length > 0 ? settingsLanguage(state.settings) : null);
+      const text = humanText(language);
       const problems = document.checks.filter((check) => check.result !== 'PASS');
       const attention = evidence.unreportedEdits.length > 0 || evidence.deviationCount > 0 || problems.length > 0;
       return (
@@ -40,6 +51,7 @@ export const ImplementationReportView = defineComponent({
             </span>
           </h3>
           <p class="text-base font-medium">{document.summary}</p>
+          {story.length > 0 && <ChangeStory story={story} coverage={evidence.storyCoverage ?? null} language={language} />}
 
           <section class={cn('evidence grid gap-1.5 rounded-lg border p-4 text-sm', attention ? 'border-amber-500/50 bg-amber-500/5' : 'bg-muted/50')} data-attention={attention ? 'true' : 'false'}>
             <h4 class="flex items-center font-medium">
@@ -130,7 +142,8 @@ export const ImplementationReportView = defineComponent({
                 ))}
               </ul>
             </Section>
-            <Section title={`Changes (${document.changes.length})`} defaultOpen emoji={EMOJI.implementation}>
+            {/* With a story the per-file list is the detail under it: folded, still found by the browser's search. */}
+            <Section class="report-changes" title={`Changes (${document.changes.length})`} defaultOpen={story.length === 0} emoji={EMOJI.implementation}>
               <ul class={LIST}>
                 {document.changes.map((change, index) => (
                   <li key={index}>
@@ -170,15 +183,16 @@ export const ImplementationReportView = defineComponent({
             <Section class="qa" emoji={EMOJI.tests}>
               {{
                 title: () => [
-                  `Manual QA (${document.qaScenarios.length})`,
+                  fill(text.qa.title, { count: document.qaScenarios.length }),
+                  // The badge names the language of all the report's human text, not of the scenarios alone.
                   qaLanguage !== null && (
-                    <StatusBadge key="language" class="qa-language" title={`The QA scenarios are written in ${QA_LANGUAGE_LABEL[qaLanguage]}`}>
+                    <StatusBadge key="language" class="qa-language" title={humanText(qaLanguage).report.language}>
                       {qaLanguage.toUpperCase()}
                     </StatusBadge>
                   ),
                 ],
                 default: () => (
-                  <ul class="grid gap-3">
+                  <ul class="grid gap-3" lang={qaLanguage ?? undefined}>
                     {document.qaScenarios.map((scenario) => (
                       <li key={scenario.id}>
                         <div class="flex flex-wrap items-center gap-2">
@@ -189,18 +203,28 @@ export const ImplementationReportView = defineComponent({
                         </div>
                         <div class="text-muted-foreground text-xs">
                           {scenario.location}
-                          {scenario.roles.length > 0 && ` · roles: ${scenario.roles.join(', ')}`}
-                          {scenario.preconditions !== '' && ` · given: ${scenario.preconditions}`}
-                          {scenario.testData !== '' && ` · data: ${scenario.testData}`}
+                          {scenario.roles.length > 0 && ` · ${text.qa.roles}: ${scenario.roles.join(', ')}`}
+                          {scenario.preconditions !== '' && ` · ${text.qa.given}: ${scenario.preconditions}`}
+                          {scenario.testData !== '' && ` · ${text.qa.data}: ${scenario.testData}`}
                         </div>
                         <ol class={[STEPS, 'my-1.5']}>
                           {scenario.steps.map((step, stepIndex) => (
                             <li key={stepIndex}>{step}</li>
                           ))}
                         </ol>
-                        <div class="text-muted-foreground">Expected: {scenario.expected}</div>
-                        {scenario.negative !== '' && <div class="text-muted-foreground">Negative: {scenario.negative}</div>}
-                        {scenario.related !== '' && <div class="text-muted-foreground">Related: {scenario.related}</div>}
+                        <div class="text-muted-foreground">
+                          {text.qa.expected}: {scenario.expected}
+                        </div>
+                        {scenario.negative !== '' && (
+                          <div class="text-muted-foreground">
+                            {text.qa.negative}: {scenario.negative}
+                          </div>
+                        )}
+                        {scenario.related !== '' && (
+                          <div class="text-muted-foreground">
+                            {text.qa.related}: {scenario.related}
+                          </div>
+                        )}
                       </li>
                     ))}
                   </ul>

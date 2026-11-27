@@ -1,18 +1,20 @@
-import type { ArtifactRequest, TaskSummary } from '@jerry/contracts';
+import type { ArtifactRequest, ReviewState, TaskSummary } from '@jerry/contracts';
 import { EMOJI } from '@jerry/contracts/emoji';
 import { availableEvents } from '@jerry/workflow';
 import { Check, ChevronDown, Copy, Ellipsis } from '@lucide/vue';
 import { AccordionContent, AccordionHeader, AccordionItem, AccordionRoot, AccordionTrigger } from 'reka-ui';
 import { defineComponent, ref, type PropType } from 'vue';
 import { api } from '../api';
-import { CHIP } from '../lib/classes';
+import { ATTENTION, CHIP } from '../lib/classes';
 import { canWaive, failedBlocking, rerunCanHelp } from '../lib/final-checks';
+import { fill, humanText, labelLanguage } from '../lib/human-text';
 import { REVIEW_STATES, REVIEWER_STATES, projectOf } from '../lib/tasks';
 import { classProp, cn } from '../lib/utils';
-import { decisionConfirmation, projectReviewMode, taskReviewMode, type ReviewMode } from '../settings';
+import { decisionConfirmation, projectReviewMode, reportQaLanguage, settingsLanguage, taskReviewMode, type ReviewMode } from '../settings';
 import { handleError, perform, state } from '../state';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Emoji } from './Emoji';
+import { FixPlanSummary } from './FixPlanSummary';
 import { Button } from './ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from './ui/dropdown-menu';
@@ -80,6 +82,8 @@ interface Pending {
   action: ConfirmedAction;
   /** The review round a fix-plan decision is about. */
   round?: number;
+  /** The review as read when the user asked for a fix-plan decision: its fix plan and open findings. */
+  review?: ReviewState;
 }
 
 const DIALOG: Record<ConfirmedAction, { title: string; confirm: string; tone: 'primary' | 'danger'; note: string; comment?: string; commentRequired?: boolean }> = {
@@ -161,22 +165,55 @@ const DIALOG: Record<ConfirmedAction, { title: string; confirm: string; tone: 'p
 
 /** shadcn's accordion (new-york-v4) on reka-ui, compact for a dialog. */
 const ACCORDION_TRIGGER =
-  'focus-visible:border-ring focus-visible:ring-ring/50 text-foreground flex flex-1 cursor-pointer items-center justify-between gap-4 rounded-md py-2 text-left text-sm font-medium transition-all outline-none hover:underline focus-visible:ring-[3px] [&[data-state=open]>svg]:rotate-180';
-const ACCORDION_CONTENT = 'data-[state=closed]:animate-accordion-up data-[state=open]:animate-accordion-down overflow-hidden text-sm';
+  'focus-visible:border-ring focus-visible:ring-ring/50 text-foreground flex flex-1 cursor-pointer items-center justify-between gap-4 rounded-md py-2 text-left text-sm font-medium transition-all outline-none hover:underline focus-visible:ring-[3px] motion-reduce:transition-none [&[data-state=open]>svg]:rotate-180';
+const ACCORDION_CONTENT = 'data-[state=closed]:animate-accordion-up data-[state=open]:animate-accordion-down overflow-hidden text-sm motion-reduce:animate-none';
 
 /**
- * The scope and, when accepting, the Definition of Done, as an accordion folded by default: long
- * lists of paths stay out of the way until the user opens them. Several sections may be open at once.
+ * What the user accepts with a report, in the report's own words: the titles of its change story
+ * and how many changed files the story leaves unexplained. Null for a report without a story.
+ */
+function acceptedStory(task: TaskSummary) {
+  const report = task.lastReport;
+  const story = report?.document.story ?? [];
+  if (report === null || story.length === 0) return null;
+  const language = labelLanguage(reportQaLanguage(report), settingsLanguage(state.settings));
+  const text = humanText(language).story;
+  const coverage = report.evidence.storyCoverage;
+  return {
+    title: `${text.heading} (${story.length})`,
+    body: () => (
+      <div class="grid gap-2" lang={language}>
+        <ol class="text-foreground grid list-decimal gap-1 pl-5">
+          {story.map((point, index) => (
+            <li key={index}>{point.title}</li>
+          ))}
+        </ol>
+        {/* A report from a Core that did not hold the story against the changes has no coverage to count. */}
+        {coverage !== undefined && (
+          <p class={cn('text-xs', coverage.unexplained.length > 0 && ATTENTION)} data-story-unexplained={coverage.unexplained.length}>
+            {fill(text.unexplainedCount, { count: coverage.unexplained.length })}
+          </p>
+        )}
+      </div>
+    ),
+  };
+}
+
+/**
+ * What changed (when accepting a report with a change story), the scope and, when accepting, the
+ * Definition of Done, as an accordion folded by default: long lists stay out of the way until the
+ * user opens them. Several sections may be open at once.
  */
 function decisionDetails(pending: Pending) {
   const { task, action } = pending;
   const definitionOfDone = action === 'accept' ? (task.plan.document?.definitionOfDone ?? []) : [];
+  const story = action === 'accept' ? acceptedStory(task) : null;
   const section = (value: string, title: string, body: () => unknown) => (
     <AccordionItem key={value} value={value} class="border-b last:border-b-0" data-details={value}>
       <AccordionHeader class="flex">
         <AccordionTrigger class={ACCORDION_TRIGGER}>
           {title}
-          <ChevronDown class="text-muted-foreground pointer-events-none size-4 shrink-0 transition-transform duration-200" />
+          <ChevronDown class="text-muted-foreground pointer-events-none size-4 shrink-0 transition-transform duration-200 motion-reduce:transition-none" />
         </AccordionTrigger>
       </AccordionHeader>
       <AccordionContent class={ACCORDION_CONTENT}>
@@ -186,6 +223,7 @@ function decisionDetails(pending: Pending) {
   );
   return (
     <AccordionRoot type="multiple" defaultValue={[]} class="decision-details min-w-0 rounded-md border px-3">
+      {story !== null && section('story', story.title, story.body)}
       {section('scope', `Scope (${task.plan.scope.length})`, () => (
         <div class="flex flex-wrap gap-1">
           {task.plan.scope.map((glob) => (
@@ -274,7 +312,7 @@ function useTaskDecisions(task: () => TaskSummary, changed: () => void) {
         state.notice = `${current.taskId} has no fix plan to decide on.`;
         return;
       }
-      pending.value = { task: current, action, round: round.round };
+      pending.value = { task: current, action, round: round.round, review };
     } catch (error) {
       handleError(error);
     }
@@ -389,6 +427,8 @@ function useTaskDecisions(task: () => TaskSummary, changed: () => void) {
   const dialogs = () => {
     const current = pending.value;
     const guide = instructionShown.value === null ? null : instructionFor(task(), instructionShown.value);
+    // A fix-plan decision: the plan of the round the user was asked about, with the findings it names.
+    const fixPlan = current?.review?.rounds.find((round) => round.round === current.round)?.fixPlan ?? null;
     return [
       current !== null && (
         <ConfirmDialog
@@ -407,6 +447,7 @@ function useTaskDecisions(task: () => TaskSummary, changed: () => void) {
           {{
             default: () => [
               <p class="text-foreground">{current.task.title}</p>,
+              current.review !== undefined && fixPlan !== null && <FixPlanSummary plan={fixPlan} findings={current.review.openFindings} language={settingsLanguage(state.settings) ?? 'en'} />,
               decisionDetails(current),
               <p class="text-xs">{DIALOG[current.action].note}</p>,
               current.action === 'complete-anyway' && (

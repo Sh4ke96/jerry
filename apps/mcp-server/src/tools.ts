@@ -302,7 +302,7 @@ export const TOOLS: readonly ToolDefinition[] = [
           monitored: state.repoRoot !== null && !state.excluded,
           approved: open.filter(coversEdits).map(summarizeTask),
           open: open.filter((task) => !coversEdits(task)).map(summarizeTask),
-          // The user's settings here, read-only: QA scenarios go in qaLanguage; review follows reviewMode.
+          // The user's settings here, read-only: the human text (change story, finding cards, QA scenarios) goes in qaLanguage; review follows reviewMode.
           ...(state.preferences === undefined ? {} : { preferences: state.preferences }),
           // The workspace this repository belongs to, with what is open or waiting in its repositories.
           ...(state.workspace == null ? {} : { workspace: state.workspace }),
@@ -629,7 +629,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     name: 'submit_review',
     title: 'Submit a code review',
     description:
-      "For JERRY's reviewer subagents: submit your review of a task in code review or re-verification: the files you read in full, your findings (title, severity P1–P4, file:line, evidence, why, fix) and gaps. JERRY merges findings across reviewers, tracks coverage of the changed files and your independence. It approves nothing.",
+      "For JERRY's reviewer subagents: submit your review of a task in code review or re-verification: the files you read in full, your findings (title, severity P1–P4, file:line, evidence, why, fix) and gaps. Each finding also carries a card for the user, who does not read code, in the user's language (get_review cardLanguage): plain (what is wrong, one sentence without jargon), ifLeft (what happens if it is left, a concrete scenario), plainFix (what will be changed) and your effort estimate. The title stays technical and unchanged between rounds: JERRY tells findings apart by file and title, so the same problem under another title becomes a second finding. JERRY merges findings across reviewers, tracks coverage of the changed files and your independence. It approves nothing.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -648,9 +648,23 @@ export const TOOLS: readonly ToolDefinition[] = [
         const state = reviewStateSchema.parse(await core('POST', `/api/v1/tasks/${encodeURIComponent(taskId)}/reviews`, { review: review.data, origin: origin(call) }));
         const round = state.rounds.at(-1);
         const mine = round?.submissions.find((submission) => submission.role === review.data.role);
+        // Information, never a block: the user reads the card first, so a finding without one is harder to decide on.
+        const withoutCard = review.data.findings.filter((finding) => finding.card === undefined).length;
+        // A reviewer can replace its submission only while its round is open.
+        const canResubmit = round !== undefined && round.completedAt === null;
         return ok({
           saved: true,
           round: round?.round ?? null,
+          ...(withoutCard === 0
+            ? {}
+            : {
+                findingsWithoutCard: withoutCard,
+                cards: `${withoutCard} of ${review.data.findings.length} finding(s) have no card (plain, ifLeft, plainFix, effort, language): the user reads the card first. ${
+                  canResubmit
+                    ? "Submit the review again with a card for each finding, in the user's language (get_review cardLanguage), keeping every title as it is."
+                    : 'This round is closed, so they stay without one; say what each means for the user in your summary, and write a card with every finding in the next round.'
+                }`,
+              }),
           ...(mine !== undefined && !mine.independent ? { independence: mine.independenceNote } : {}),
           ...(round !== undefined && round.uncovered.length > 0 ? { notYetCoveredByAnyReviewer: round.uncovered.slice(0, 30) } : {}),
           nextStep: 'Return a short summary of your review to the session that started you.',
@@ -661,7 +675,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     name: 'get_review',
     title: 'Review state',
     description:
-      'The independent review of a task: rounds, which reviewers reported, the files each round had to cover and the ones nobody covered, independence, open review findings, the fix plan, and what comes next. Read-only.',
+      "The independent review of a task: rounds, which reviewers reported, the files each round had to cover and the ones nobody covered, independence, open review findings, the fix plan, the language reviewers write their finding cards in (the user's setting), and what comes next. Read-only.",
     inputSchema: { type: 'object', properties: { taskId: { type: 'string', description: 'The task (JRY-…).' } }, required: ['taskId'], additionalProperties: false },
     readOnly: true,
     handler: (args) =>
@@ -669,7 +683,7 @@ export const TOOLS: readonly ToolDefinition[] = [
         const taskId = typeof args['taskId'] === 'string' ? args['taskId'].trim().toUpperCase() : '';
         if (taskId === '') return failure('Which task? Pass its taskId (JRY-…).');
         const review = reviewStateSchema.parse(await core('GET', `/api/v1/tasks/${encodeURIComponent(taskId)}/review`));
-        return ok(reviewDigest(review), reviewSummary(review));
+        return ok(reviewDigest(review, await settingsOrNull()), reviewSummary(review));
       }),
   },
   {
@@ -824,6 +838,7 @@ export const TOOLS: readonly ToolDefinition[] = [
                 },
               }),
           count: findings.length,
+          // Named fields only: a finding's plain-language card is written for the user and stays out of Claude's context.
           findings: [...findings]
             .sort((a, b) => order[a.severity] - order[b.severity] || a.file.localeCompare(b.file) || a.lineStart - b.lineStart)
             .slice(0, 40)
@@ -924,7 +939,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     name: 'submit_report',
     title: 'Submit the implementation report',
     description:
-      "Submit the implementation report of a task in implementation (use the /jerry:report skill to write it). The task then waits for the user's acceptance; JERRY adds what it recorded itself (deviations, edited files). It never accepts anything.",
+      "Submit the implementation report of a task in implementation (use the /jerry:report skill to write it). The report opens with the change story, which the user reads first: 1–8 \"before → after\" points, one per behaviour that changed, in the user's language, for a reader who does not read code, each saying who notices it and naming the files of changes[] it rests on (JERRY refuses a story path that is not among the changes, and lists the changes no point explains). The task then waits for the user's acceptance; JERRY adds what it recorded itself (deviations, edited files). It never accepts anything.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -957,16 +972,20 @@ export const TOOLS: readonly ToolDefinition[] = [
           (evidence.quality?.serious.length ?? 0) > 0 ? `open P1/P2 quality findings: ${evidence.quality!.serious.slice(0, 5).join('; ')}` : null,
           (evidence.quality?.claimedVsObserved.length ?? 0) > 0 ? `checks JERRY saw end otherwise: ${evidence.quality!.claimedVsObserved.slice(0, 5).join('; ')}` : null,
           (evidence.quality?.unplannedFiles.length ?? 0) > 0 ? `changed files no plan step names: ${evidence.quality!.unplannedFiles.slice(0, 10).join(', ')}` : null,
+          (evidence.storyCoverage?.unexplained.length ?? 0) > 0 ? `changed files no point of the change story explains: ${evidence.storyCoverage!.unexplained.slice(0, 10).join(', ')}` : null,
         ].filter((item) => item !== null);
         const language = qaLanguageNote(saved.document.qaLanguage, await settingsOrNull());
+        const story = changeStoryNote(report.data.story !== undefined, saved.document.story !== undefined);
         return ok({
           taskId: saved.taskId,
           reportVersion: saved.version,
           contentHash: saved.contentHash,
           state: 'WAIT_IMPLEMENTATION_ACCEPTANCE',
           jerryRecorded: { deviations: evidence.deviationCount, blocked: evidence.blockedCount, observedEdits: evidence.observedEdits.length, unreportedEdits: evidence.unreportedEdits },
+          // Information, never a block: the report is saved either way.
+          ...(story === null ? {} : { changeStory: story }),
           nextStep: `Tell the user that ${saved.taskId} report v${saved.version} waits for their acceptance in the JERRY dashboard (Tasks) or with "jerry approve ${saved.taskId} --stage implementation --version ${saved.version}" (or "jerry reject … --comment" to request changes).${attention.length > 0 ? ` Point out what JERRY recorded: ${attention.join('; ')}.` : ''}${language === null ? '' : ` ${language}`} Then call wait_for_decision (taskId ${saved.taskId}, stage implementation, version ${saved.version}) and continue on its answer. Do not accept it yourself, and do not change code until the user decides; Git operations stay with the user.`,
-        }, `${EMOJI.report} ${saved.taskId} report v${saved.version} submitted · ${EMOJI.waiting} waiting for your acceptance${attention.length === 0 ? '' : ` · ${EMOJI.warning} ${attention.length} thing(s) to check`}${language === null ? '' : ` · ${EMOJI.warning} QA language differs from the setting`}`);
+        }, `${EMOJI.report} ${saved.taskId} report v${saved.version} submitted · ${EMOJI.waiting} waiting for your acceptance${attention.length === 0 ? '' : ` · ${EMOJI.warning} ${attention.length} thing(s) to check`}${language === null ? '' : ` · ${EMOJI.warning} report language differs from the setting`}`);
       }),
   },
   {
@@ -1061,10 +1080,25 @@ async function settingsOrNull(): Promise<Settings | null> {
   }
 }
 
-/** Said when the report's QA scenarios are in another language than the user's QA language setting. */
+/**
+ * Said when the report's human text (the change story and the QA scenarios) is in another language
+ * than the user's language setting. The report is saved either way; the user decides what happens.
+ */
 export function qaLanguageNote(reported: QaLanguage | undefined, settings: Settings | null): string | null {
   if (reported === undefined || settings === null || reported === settings.qaLanguage) return null;
-  return `The QA scenarios are written in ${LANGUAGE_NAMES[reported]}, but the user's QA language setting is ${LANGUAGE_NAMES[settings.qaLanguage]} (get_state preferences.qaLanguage): tell the user, and write them in ${LANGUAGE_NAMES[settings.qaLanguage]} in the next report version if they ask.`;
+  return `The report's human text (the change story and the QA scenarios) is written in ${LANGUAGE_NAMES[reported]}, but the user's language setting is ${LANGUAGE_NAMES[settings.qaLanguage]} (get_state preferences.qaLanguage): tell the user, and write the change story and the QA scenarios in ${LANGUAGE_NAMES[settings.qaLanguage]} in the next report version if they ask.`;
+}
+
+/**
+ * What to say about the change story of a report that was just saved; null when it was kept.
+ * Never an error: a report without a story is valid, and the user decides whether to ask for one.
+ */
+export function changeStoryNote(submitted: boolean, kept: boolean): string | null {
+  if (submitted && kept) return null;
+  if (submitted) {
+    return 'JERRY Core is older than this plugin and did not keep the change story. Tell the user: they run "jerry install" and restart Core (their commands, not yours); the next report version then keeps it.';
+  }
+  return 'No change story: the user reads it first, and without one they have only the per-file list. Tell the user; if they request changes to get one, write it the way story.md of the /jerry:report skill describes and submit a new report version.';
 }
 
 /** "plan v4", "report v2", "fix plan (round 1)": what the user decides on. */
@@ -1118,8 +1152,12 @@ function reviewSummary(review: ReviewState): string {
   return `${head} · ${reported}/${expected.length} reviewers · ${findingsSummary(review.openFindings.map((finding) => finding.severity))}`;
 }
 
-/** The review state for Claude's context: compact, with the next step. */
-export function reviewDigest(review: ReviewState): Record<string, unknown> {
+/**
+ * The review state for Claude's context: compact, with the next step. Open findings go out as one
+ * technical line each (id, severity, file:line, title, fix); their plain-language cards are for the
+ * user and are left out. With the user's settings it also names the language reviewers write cards in.
+ */
+export function reviewDigest(review: ReviewState, settings: Settings | null = null): Record<string, unknown> {
   const round = review.rounds.at(-1);
   const reported = new Set(round?.submissions.map((submission) => submission.role) ?? []);
   // The reviewers this change needs (all three for a sensitive or large change).
@@ -1159,6 +1197,9 @@ export function reviewDigest(review: ReviewState): Record<string, unknown> {
     notIndependent: round?.submissions.filter((submission) => !submission.independent).map((submission) => `${submission.role}: ${submission.independenceNote}`) ?? [],
     openFindings: review.openFindings.slice(0, 30).map((finding) => `${finding.findingId} ${finding.severity} ${finding.file}:${finding.lineStart} ${finding.title} → ${finding.suggestedFix}`),
     ...(round?.fixPlan == null ? {} : { fixPlan: round.fixPlan }),
+    ...(settings === null
+      ? {}
+      : { cardLanguage: { qaLanguage: settings.qaLanguage, name: LANGUAGE_NAMES[settings.qaLanguage], note: `Reviewers write each finding's card (plain, ifLeft, plainFix) in ${LANGUAGE_NAMES[settings.qaLanguage]}; titles, evidence and fixes stay technical.` } }),
     nextStep,
   };
 }

@@ -1,5 +1,5 @@
 import { decorate, EMOJI } from '@jerry/contracts/emoji';
-import type { UsageSnapshot, UsageWindow } from '@jerry/platform';
+import type { PlanWindows, UsageSnapshot, UsageWindow } from '@jerry/platform';
 
 /**
  * Reads the JSON Claude Code passes to a status-line command and turns it into JERRY's usage
@@ -91,17 +91,30 @@ export function hasRateLimits(snapshot: UsageSnapshot | null): boolean {
   return snapshot?.fiveHour !== undefined || snapshot?.sevenDay !== undefined;
 }
 
+/** Before a percent the script read earlier: Claude Code did not pass that window this time. */
+export const LAST_KNOWN_MARK = '~';
+
+/** "5h 23%" as Claude Code passed it, "5h ~23%" for the last known value, null without either. */
+function windowPart(label: string, live: UsageWindow | undefined, lastKnown: UsageWindow | undefined): string | null {
+  if (live !== undefined) return `${label} ${Math.round(live.pct)}%`;
+  if (lastKnown !== undefined) return `${label} ${LAST_KNOWN_MARK}${Math.round(lastKnown.pct)}%`;
+  return null;
+}
+
 /**
  * JERRY's segment of the status line: "🛡️ JERRY · Opus · high · 5h 23% · week 41% · $1.20": the
  * session's model and effort, the account's plan limits, and this session's estimated cost at list
- * price. Absent parts are left out.
+ * price. A window Claude Code did not pass (before the first response of a session) shows its last
+ * known value with "~": "5h ~23% · week ~41%". Absent parts are left out.
  */
-export function formatSegment(snapshot: UsageSnapshot | null, emoji: boolean): string {
+export function formatSegment(snapshot: UsageSnapshot | null, emoji: boolean, lastKnown: PlanWindows = {}): string {
   const parts = [decorate(EMOJI.jerry, 'JERRY', emoji)];
   if (snapshot?.model != null) parts.push(snapshot.model.replace(/^Claude\s+/i, ''));
   if (snapshot?.effort !== undefined) parts.push(snapshot.effort);
-  if (snapshot?.fiveHour !== undefined) parts.push(`5h ${Math.round(snapshot.fiveHour.pct)}%`);
-  if (snapshot?.sevenDay !== undefined) parts.push(`week ${Math.round(snapshot.sevenDay.pct)}%`);
+  const fiveHour = windowPart('5h', snapshot?.fiveHour, lastKnown.fiveHour);
+  const sevenDay = windowPart('week', snapshot?.sevenDay, lastKnown.sevenDay);
+  if (fiveHour !== null) parts.push(fiveHour);
+  if (sevenDay !== null) parts.push(sevenDay);
   if (snapshot?.costUsd !== undefined) parts.push(`$${snapshot.costUsd.toFixed(2)}`);
   return parts.join(' · ');
 }

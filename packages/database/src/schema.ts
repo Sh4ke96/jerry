@@ -257,6 +257,8 @@ export interface FindingsTable {
   evidence: string;
   why: string;
   fix: string;
+  /** The reviewer's plain-language card as JSON (0031); null without one. Rule cards are never stored. */
+  card_json: ColumnType<string | null, string | null | undefined, string | null>;
   plan_related: Generated<number>;
   status: string;
   status_reason: Generated<string>;
